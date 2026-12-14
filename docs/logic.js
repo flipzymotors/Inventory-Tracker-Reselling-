@@ -3,7 +3,9 @@ export const TABS = {
   Inventory: ["item_id", "category", "title", "status", "source", "acquired_date", "cost", "notes", "created_at", "lot_id"],
   Transactions: ["txn_id", "date", "account", "signed_amount", "type", "source_id"],
   Settings: ["key", "value"],
-  Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform"],
+  Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform", "reverses_id"],
+  Repairs: ["repair_id", "item_id", "date", "description", "cost", "reverses_id"],
+  Expenses: ["expense_id", "item_id", "date", "category", "description", "amount", "reverses_id"],
   Lots: ["lot_id", "date", "supplier", "item_count", "purchase_price", "extra_costs", "total_cost", "method", "paid_from"],
 };
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -39,6 +41,8 @@ export function allocate(total, items, method) {
   for (let n = 0; n < left; n++) out[order[n][1]]++;
   return out;
 }
+
+const live = (list, key) => list.filter((r) => !r.reverses_id && !list.some((x) => x.reverses_id === r[key]));
 
 export function client(token, fetcher = fetch) {
   async function call(url, body) {
@@ -112,7 +116,7 @@ export function client(token, fetcher = fetch) {
   }
   const sheetIds = async (id) => Object.fromEntries((await call(`${SHEETS}/${id}?fields=sheets.properties`))
     .sheets.map((s) => [s.properties.title, s.properties.sheetId]));
-  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost"];
+  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost", "amount"];
   const row = (head, record) => ({ values: head.map((h) => {
     const c = cell(record[h] ?? "");
     if (moneyColumns.includes(h)) return format(c, "CURRENCY", "$#,##0.00");
@@ -169,8 +173,8 @@ export function client(token, fetcher = fetch) {
     await assertTest(id);
     const inventory = await rows(id, "Inventory");
     const sales = await rows(id, "Sales");
-    const saleId = `sale-${sale.itemId}`;
-    if (sales.list.some((s) => s.sale_id === saleId)) return "already saved";
+    const saleId = `sale-${sale.itemId}-${sales.list.filter((s) => s.item_id === sale.itemId).length}`;
+    if (live(sales.list, "sale_id").some((s) => s.item_id === sale.itemId)) return "already saved";
     const index = inventory.list.findIndex((r) => r.item_id === sale.itemId);
     const item = inventory.list[index];
     if (!item || item.status !== "In Stock") throw new Error("This item is not in stock, so it cannot be sold.");
@@ -209,15 +213,80 @@ export function client(token, fetcher = fetch) {
     return "saved";
   }
 
+  const setStatus = (ids, inventory, itemId, status) => ({ updateCells: {
+    start: { sheetId: ids.Inventory, rowIndex: inventory.list.findIndex((r) => r.item_id === itemId) + 1, columnIndex: inventory.head.indexOf("status") },
+    rows: [{ values: [cell(status)] }], fields: "userEnteredValue" } });
+
+  async function addCost(id, c) {
+    await assertTest(id);
+    const [tab, key, column] = c.kind === "repair" ? ["Repairs", "repair_id", "cost"] : ["Expenses", "expense_id", "amount"];
+    const table = await rows(id, tab);
+    if (table.list.some((r) => r[key] === c.id)) return "already saved";
+    if (c.cents <= 0) throw new Error("Enter an amount above zero.");
+    if (c.kind === "repair" && !c.itemId) throw new Error("Choose the item that was repaired.");
+    const ids = await sheetIds(id);
+    const ledger = await rows(id, "Transactions");
+    const date = dateSerial(c.date);
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests: [
+      append(ids[tab], table.head, { [key]: c.id, item_id: c.itemId, date, category: c.category, description: c.description, [column]: c.cents / 100 }),
+      append(ids.Transactions, ledger.head, { txn_id: `txn-${c.id}`, date, account: c.paidFrom, signed_amount: -c.cents / 100, type: c.kind, source_id: c.id }),
+    ] });
+    if (!(await rows(id, tab)).list.some((r) => r[key] === c.id)) throw new Error("Could not confirm the save. Press Save again.");
+    return "saved";
+  }
+
+  // Undo writes opposite entries. The original rows stay in the sheet.
+  async function undo(id, type, key, today) {
+    await assertTest(id);
+    const inventory = await rows(id, "Inventory");
+    const ids = await sheetIds(id);
+    const ledger = await rows(id, "Transactions");
+    const date = dateSerial(today);
+    const requests = [];
+    if (type === "item") {
+      const item = inventory.list.find((r) => r.item_id === key);
+      if (item?.status === "Removed") return "already saved";
+      const data = await load(id);
+      if (item?.status !== "In Stock" || item.lot_id || data.costs.some((c) => c.item_id === key))
+        throw new Error("Only a single unsold item with no repairs or expenses can be removed.");
+      requests.push(setStatus(ids, inventory, key, "Removed"));
+    } else {
+      const [tab, idColumn] = { sale: ["Sales", "sale_id"], repair: ["Repairs", "repair_id"], expense: ["Expenses", "expense_id"] }[type];
+      const table = await rows(id, tab);
+      if (table.list.some((r) => r.reverses_id === key)) return "already saved";
+      const original = table.list.find((r) => r[idColumn] === key);
+      if (!original) throw new Error("That entry was not found.");
+      const opposite = Object.fromEntries(Object.entries(original).map(([k, v]) => [k, moneyColumns.includes(k) || k === "cost" ? -v : v]));
+      requests.push(append(ids[tab], table.head, { ...opposite, [idColumn]: `void-${key}`, date, reverses_id: key }));
+      if (type === "sale") requests.push(setStatus(ids, inventory, original.item_id, "In Stock"));
+    }
+    for (const t of ledger.list.filter((t) => t.source_id === key && t.type !== "reversal")) {
+      requests.push(append(ids.Transactions, ledger.head, { txn_id: `void-${t.txn_id}`, date, account: t.account, signed_amount: -t.signed_amount, type: "reversal", source_id: key }));
+    }
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    return "saved";
+  }
+
   async function load(id) {
-    const [inventory, sales, ledger] = [await rows(id, "Inventory"), await rows(id, "Sales"), await rows(id, "Transactions")];
-    const cents = (list, key) => list.reduce((a, r) => a + Math.round(r[key] * 100), 0);
+    const tables = {};
+    for (const tab of ["Inventory", "Sales", "Transactions", "Lots", "Repairs", "Expenses"]) tables[tab] = (await rows(id, tab)).list;
+    const cents = (v) => Math.round(v * 100);
+    const items = tables.Inventory.filter((i) => i.status !== "Removed");
+    const sales = live(tables.Sales, "sale_id");
+    const costs = [
+      ...live(tables.Repairs, "repair_id").map((r) => ({ ...r, kind: "repair", id: r.repair_id, amount: r.cost })),
+      ...live(tables.Expenses, "expense_id").map((r) => ({ ...r, kind: "expense", id: r.expense_id })),
+    ];
+    const sold = new Set(sales.map((s) => s.item_id));
+    // Costs on unsold items stay in stock value until the item sells.
+    const counted = costs.filter((c) => !c.item_id || sold.has(c.item_id));
+    const balance = (account) => tables.Transactions.filter((t) => t.account === account).reduce((a, t) => a + cents(t.signed_amount), 0);
     return {
-      items: inventory.list, sales: sales.list, lots: (await rows(id, "Lots")).list, profit: cents(sales.list, "net_profit"),
-      bank: cents(ledger.list.filter((t) => t.account === "bank"), "signed_amount"),
-      cash: cents(ledger.list.filter((t) => t.account === "cash"), "signed_amount"),
-      hasOpening: ledger.list.some((t) => t.type === "opening"),
+      items, sales, costs, lots: tables.Lots,
+      profit: sales.reduce((a, s) => a + cents(s.net_profit), 0) - counted.reduce((a, c) => a + cents(c.amount), 0),
+      bank: balance("bank"), cash: balance("cash"),
+      hasOpening: tables.Transactions.some((t) => t.type === "opening"),
     };
   }
-  return { findOrCreate, upgrade, buyLot, addItem, sell, setOpening, load };
+  return { findOrCreate, upgrade, buyLot, addCost, undo, addItem, sell, setOpening, load };
 }

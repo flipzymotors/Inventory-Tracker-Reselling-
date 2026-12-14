@@ -27,7 +27,7 @@ li small{display:block;opacity:.75}li button{width:auto;padding:0 18px}
 <button id="connect">Connect</button>
 <div id="app" hidden>
 <div id="stats"></div>
-<nav><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button></nav>
+<nav><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button></nav>
 <section id="add" hidden>
 <form id="form" hidden>
 <label>Category<select name="category"><option>Laptop</option><option>Car</option><option>Phone</option><option>Other</option></select></label>
@@ -51,6 +51,19 @@ li small{display:block;opacity:.75}li button{width:auto;padding:0 18px}
 <label>Items, one per line. For typed cost or weight, add | and a number.<textarea name="lines" rows="8" required placeholder="Dell Latitude 7440, i5, 16GB | 250"></textarea></label>
 <button>Save bulk purchase</button>
 </form>
+</section>
+<section id="costs" hidden>
+<form id="cost">
+<label>Type<select name="kind"><option value="repair">Repair</option><option value="expense">Expense</option></select></label>
+<label>Item<select name="itemId" id="costItem"></select></label>
+<label>Amount<input name="amount" inputmode="decimal" required></label>
+<label>Date<input name="date" type="date" required></label>
+<label>Expense category<select name="category"><option>Other</option><option>Shipping</option><option>Fuel</option><option>Advertising</option><option>Supplies</option><option>Equipment</option><option>Platform fees</option><option>Office</option></select></label>
+<label>Description<input name="description" required></label>
+<label>Paid from<select name="paidFrom"><option value="bank">Bank</option><option value="cash">Cash</option></select></label>
+<button>Save cost</button>
+</form>
+<ul id="costList"></ul>
 </section>
 <section id="stock">
 <form id="sell" hidden>

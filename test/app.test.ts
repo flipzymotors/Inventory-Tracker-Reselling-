@@ -6,7 +6,7 @@ import { client, TABS } from "../docs/logic.js";
 function fake(environment = "TEST") {
   const data: Record<string, unknown[][]> = {
     Inventory: [TABS.Inventory], Transactions: [TABS.Transactions],
-    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots],
+    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
   };
   const names = Object.keys(data);
   const state = { data, writes: 0, loseReply: false };
@@ -85,4 +85,26 @@ test("a bulk purchase reconciles and is saved once", async () => {
   assert.equal(data.bank, -10000);
   await assert.rejects(api.buyLot("s", { ...lot, id: "L2", method: "manual", lines: "A | 50" }), /add up/);
   assert.equal(state.writes, 1);
+});
+
+test("repairs lower profit, and undo restores stock and balances", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  const repair = { id: "r1", kind: "repair", itemId: "a1", cents: 4000, date: "2026-12-14", paidFrom: "cash", description: "Screen" };
+  await api.addCost("s", repair);
+  assert.equal(await api.addCost("s", repair), "already saved");
+  assert.equal((await api.load("s")).profit, 0);
+  await api.sell("s", sale);
+  assert.equal((await api.load("s")).profit, 4950);
+  const saleId = (await api.load("s")).sales[0]!.sale_id as string;
+  await api.undo("s", "sale", saleId, "2026-12-14");
+  assert.equal(await api.undo("s", "sale", saleId, "2026-12-14"), "already saved");
+  let data = await api.load("s");
+  assert.deepEqual([data.profit, data.bank, data.cash, data.items[0]!.status], [0, 0, -29050, "In Stock"]);
+  await assert.rejects(api.undo("s", "item", "a1", "2026-12-14"), /no repairs/);
+  await api.sell("s", sale);
+  assert.equal((await api.load("s")).sales.length, 1);
+  await api.undo("s", "repair", "r1", "2026-12-14");
+  data = await api.load("s");
+  assert.equal(data.profit, 8950);
 });

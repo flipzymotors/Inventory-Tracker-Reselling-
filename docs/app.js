@@ -6,13 +6,13 @@ let api, sheetId, itemId = crypto.randomUUID();
 $("clientId").value = localStorage.getItem("clientId") ?? "";
 $("setup").hidden = !!$("clientId").value;
 
-let selling, data, lotId = crypto.randomUUID();
+let selling, data, lotId = crypto.randomUUID(), costId = crypto.randomUUID();
 const cents = (text) => parseMoney(text || "0");
 const el = (tag, ...children) => { const e = document.createElement(tag); e.append(...children); return e; };
 const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
 
 function show(view) {
-  for (const id of ["stock", "add", "bulk"]) $(id).hidden = id !== view;
+  for (const id of ["stock", "add", "bulk", "costs"]) $(id).hidden = id !== view;
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
 }
 document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
@@ -21,19 +21,31 @@ function render() {
   const supplier = (i) => data.lots.find((l) => l.lot_id === i.lot_id)?.supplier ?? "";
   const query = $("search").value.toLowerCase(), status = $("filter").value;
   const shown = data.items.filter((i) => (!status || i.status === status) && `${i.title} ${supplier(i)}`.toLowerCase().includes(query));
+  const extras = (i) => data.costs.filter((c) => c.item_id === i.item_id).reduce((a, c) => a + Number(c.amount), 0);
   $("list").replaceChildren(...shown.reverse().map((i) => {
     const sale = data.sales.find((s) => s.item_id === i.item_id);
-    const detail = sale ? `Cost ${money(i.cost)}. Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit)}` : `Cost ${money(i.cost)}`;
+    let detail = `Cost ${money(Number(i.cost) + extras(i))}`;
+    if (sale) detail += `. Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit - extras(i))}`;
     const li = el("li", el("div", i.title, el("small", supplier(i) ? `${detail}. From ${supplier(i)}` : detail)));
-    if (!sale) li.append(button("Sell", () => {
-      selling = i.item_id;
-      $("sell").reset();
-      $("sellTitle").textContent = `Sell ${i.title}`;
-      $("sell").hidden = false;
-      $("sell").scrollIntoView();
-    }));
+    if (sale) li.append(button("Undo sale", () => undo("sale", sale.sale_id, `Undo the sale of ${i.title}?`)));
+    else {
+      li.append(button("Sell", () => {
+        selling = i.item_id;
+        $("sell").reset();
+        $("sellTitle").textContent = `Sell ${i.title}`;
+        $("sell").hidden = false;
+        $("sell").scrollIntoView();
+      }));
+      if (!i.lot_id && !extras(i)) li.append(button("Remove", () => undo("item", i.item_id, `Remove ${i.title}? Its payment will be reversed.`)));
+    }
     return li;
   }));
+  $("costList").replaceChildren(...[...data.costs].reverse().map((c) => {
+    const item = data.items.find((i) => i.item_id === c.item_id);
+    return el("li", el("div", c.description, el("small", `${money(c.amount)}, ${item?.title ?? "General business"}`)),
+      button("Undo", () => undo(c.kind, c.id, `Undo ${c.description}?`)));
+  }));
+  $("costItem").replaceChildren(new Option("General business (no item)", ""), ...data.items.map((i) => new Option(i.title, i.item_id)));
   $("lots").replaceChildren(...[...data.lots].reverse().map((l) => {
     const items = data.items.filter((i) => i.lot_id === l.lot_id);
     const sold = data.sales.filter((s) => items.some((i) => i.item_id === s.item_id));
@@ -42,14 +54,24 @@ function render() {
       button("View", () => { $("search").value = l.supplier; $("filter").value = ""; render(); }));
   }));
 }
+const today = () => new Date().toLocaleDateString("en-CA");
+async function undo(type, key, question) {
+  if (!confirm(question)) return;
+  try {
+    say("Saving…");
+    await api.undo(sheetId, type, key, today());
+    say("Undone.");
+    await refresh();
+  } catch (e) { say(e.message); }
+}
 $("search").oninput = $("filter").onchange = render;
 
 async function refresh() {
   data = await api.load(sheetId);
   const stock = data.items.filter((i) => i.status === "In Stock");
   $("stats").replaceChildren(...[
-    ["Bank", money(data.bank / 100)], ["Cash", money(data.cash / 100)], ["Profit from sales", money(data.profit / 100)],
-    ["Stock at cost", money(stock.reduce((a, i) => a + Number(i.cost), 0))], ["In stock", stock.length], ["Sold", data.sales.length],
+    ["Bank", money(data.bank / 100)], ["Cash", money(data.cash / 100)], ["Net profit", money(data.profit / 100)],
+    ["Stock at cost", money(stock.reduce((a, i) => a + Number(i.cost), 0) + data.costs.filter((c) => stock.some((i) => i.item_id === c.item_id)).reduce((a, c) => a + Number(c.amount), 0))], ["In stock", stock.length], ["Sold", data.sales.length],
   ].map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
   $("opening").hidden = data.hasOpening;
   render();
@@ -71,6 +93,11 @@ $("lot").onsubmit = (event) => submit(event, async (d) => {
   lotId = crypto.randomUUID();
   event.target.reset();
   show("stock");
+});
+$("cost").onsubmit = (event) => submit(event, async (d) => {
+  await api.addCost(sheetId, { ...d, id: costId, cents: cents(d.amount) });
+  costId = crypto.randomUUID();
+  event.target.reset();
 });
 $("cancel").onclick = () => ($("sell").hidden = true);
 $("sell").onsubmit = (event) => submit(event, async (d) => {
