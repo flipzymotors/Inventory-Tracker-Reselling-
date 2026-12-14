@@ -6,7 +6,7 @@ import { client, TABS } from "../docs/logic.js";
 function fake(environment = "TEST") {
   const data: Record<string, unknown[][]> = {
     Inventory: [TABS.Inventory], Transactions: [TABS.Transactions],
-    Settings: [TABS.Settings, ["environment", environment]],
+    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales],
   };
   const names = Object.keys(data);
   const state = { data, writes: 0, loseReply: false };
@@ -16,8 +16,10 @@ function fake(environment = "TEST") {
     if (tab) reply = { values: data[tab] };
     if (url.endsWith(":batchUpdate")) {
       state.writes++;
-      for (const { appendCells: a } of JSON.parse(options.body!).requests) {
-        data[names[a.sheetId]!]!.push(a.rows[0].values.map((c: any) => Object.values(c.userEnteredValue)[0]));
+      const value = (c: any) => Object.values(c.userEnteredValue)[0];
+      for (const { appendCells: a, updateCells: u } of JSON.parse(options.body!).requests) {
+        if (a) data[names[a.sheetId]!]!.push(a.rows[0].values.map(value));
+        if (u) data[names[u.start.sheetId]!]![u.start.rowIndex]![u.start.columnIndex] = value(u.rows[0].values[0]);
       }
       if (state.loseReply) { state.loseReply = false; throw new Error("network dropped"); }
     }
@@ -47,4 +49,28 @@ test("refuses to write to a sheet that is not TEST", async () => {
   const { state, api } = fake("PRODUCTION");
   await assert.rejects(api.addItem("s", item), /not a TEST sheet/);
   assert.equal(state.writes, 0);
+});
+
+const sale = { itemId: "a1", etransfer: 30000, cash: 5000, fees: 1000, shipping: 0, costsFrom: "cash", date: "2026-12-14", platform: "" };
+
+test("a split sale updates profit and balances, and cannot be saved twice", async () => {
+  const { state, api } = fake();
+  await api.setOpening("s", 100000, 50000, "2026-12-01");
+  await api.addItem("s", item);
+  state.loseReply = true;
+  await assert.rejects(api.sell("s", sale), /network/);
+  assert.equal(await api.sell("s", sale), "already saved");
+  const data = await api.load("s");
+  assert.equal(data.profit, 8950);
+  assert.equal(data.bank, 130000);
+  assert.equal(data.cash, 28950);
+  assert.equal(data.items[0]!.status, "Sold");
+  assert.equal(data.sales.length, 1);
+});
+
+test("a sale dated before the purchase is refused", async () => {
+  const { state, api } = fake();
+  await api.addItem("s", item);
+  await assert.rejects(api.sell("s", { ...sale, date: "2026-01-01" }), /before/);
+  assert.equal(state.writes, 1);
 });

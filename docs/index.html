@@ -12,7 +12,7 @@ form,li{background:var(--card);border-radius:10px;padding:14px}
 label{display:block;margin-bottom:10px}
 input,select,button{box-sizing:border-box;width:100%;min-height:44px;font:inherit}
 button{background:var(--accent);color:#fff;border:0;border-radius:8px;margin:6px 0}
-ul{list-style:none;padding:0}li{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px}
+[hidden]{display:none!important}li button{width:auto;margin:0;padding:0 16px}ul{list-style:none;padding:0}li{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px}
 </style></head><body>
 <header>TEST mode. Use made-up items only.</header>
 <main>
@@ -28,6 +28,23 @@ ul{list-style:none;padding:0}li{display:flex;justify-content:space-between;gap:1
 <label>Paid from<select name="paidFrom"><option value="bank">Bank</option><option value="cash">Cash</option><option value="owned">I already owned it</option></select></label>
 <label>Notes<input name="notes"></label>
 <button>Save item</button>
+</form>
+<form id="sell" hidden>
+<h2 id="sellTitle"></h2>
+<label>Paid by e-transfer<input name="etransfer" inputmode="decimal" placeholder="0"></label>
+<label>Paid in cash<input name="cash" inputmode="decimal" placeholder="0"></label>
+<label>Date sold<input name="date" type="date" required></label>
+<label>Selling fees<input name="fees" inputmode="decimal" placeholder="0"></label>
+<label>Shipping<input name="shipping" inputmode="decimal" placeholder="0"></label>
+<label>Fees and shipping paid from<select name="costsFrom"><option value="bank">Bank</option><option value="cash">Cash</option></select></label>
+<label>Where you sold it<input name="platform"></label>
+<button>Save sale</button><button type="button" id="cancel">Cancel</button>
+</form>
+<form id="opening" hidden>
+<h2>Starting balances (enter once)</h2>
+<label>Bank<input name="bank" inputmode="decimal" required></label>
+<label>Cash<input name="cash" inputmode="decimal" required></label>
+<button>Save balances</button>
 </form>
 <p id="total"></p><ul id="list"></ul>
 </main>

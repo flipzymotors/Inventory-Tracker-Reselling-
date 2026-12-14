@@ -3,6 +3,7 @@ export const TABS = {
   Inventory: ["item_id", "category", "title", "status", "source", "acquired_date", "cost", "notes", "created_at"],
   Transactions: ["txn_id", "date", "account", "signed_amount", "type", "source_id"],
   Settings: ["key", "value"],
+  Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform"],
 };
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 const cell = (v) => ({ userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } });
@@ -85,5 +86,83 @@ export function client(token, fetcher = fetch) {
     if (!after.list.some((r) => r.item_id === item.id)) throw new Error("Could not confirm the save. Press Save again.");
     return "saved";
   }
-  return { findOrCreate, addItem, items: async (id) => (await rows(id, "Inventory")).list };
+  const sheetIds = async (id) => Object.fromEntries((await call(`${SHEETS}/${id}?fields=sheets.properties`))
+    .sheets.map((s) => [s.properties.title, s.properties.sheetId]));
+  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit"];
+  const row = (head, record) => ({ values: head.map((h) => {
+    const c = cell(record[h] ?? "");
+    if (moneyColumns.includes(h)) return format(c, "CURRENCY", "$#,##0.00");
+    return h === "date" ? format(c, "DATE", "yyyy-mm-dd") : c;
+  }) });
+  const append = (sheetId, head, record) =>
+    ({ appendCells: { sheetId, rows: [row(head, record)], fields: "userEnteredValue,userEnteredFormat.numberFormat" } });
+
+  // Adds the Sales tab to a TEST sheet made by the first version. Existing rows are not touched.
+  async function upgrade(id) {
+    await assertTest(id);
+    const ids = await sheetIds(id);
+    if ("Sales" in ids) return;
+    const sheetId = Math.max(...Object.values(ids)) + 1;
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests: [
+      { addSheet: { properties: { sheetId, title: "Sales", gridProperties: { frozenRowCount: 1 } } } },
+      { appendCells: { sheetId, rows: [{ values: TABS.Sales.map(cell) }], fields: "userEnteredValue" } },
+      { setBasicFilter: { filter: { range: { sheetId } } } },
+    ] });
+  }
+
+  async function sell(id, sale) {
+    await assertTest(id);
+    const inventory = await rows(id, "Inventory");
+    const sales = await rows(id, "Sales");
+    const saleId = `sale-${sale.itemId}`;
+    if (sales.list.some((s) => s.sale_id === saleId)) return "already saved";
+    const index = inventory.list.findIndex((r) => r.item_id === sale.itemId);
+    const item = inventory.list[index];
+    if (!item || item.status !== "In Stock") throw new Error("This item is not in stock, so it cannot be sold.");
+    const date = dateSerial(sale.date);
+    if (!(date >= item.acquired_date)) throw new Error("The sale date cannot be before the date you bought it.");
+    const price = sale.etransfer + sale.cash;
+    if (price <= 0) throw new Error("Enter how much you were paid.");
+    const cogs = Math.round(item.cost * 100);
+    const profit = price - cogs - sale.fees - sale.shipping;
+    const ids = await sheetIds(id);
+    const ledger = await rows(id, "Transactions");
+    const money = [["bank", sale.etransfer, "sale"], ["cash", sale.cash, "sale"], [sale.costsFrom, -sale.fees, "fees"], [sale.costsFrom, -sale.shipping, "shipping"]];
+    const requests = [
+      append(ids.Sales, sales.head, { sale_id: saleId, item_id: sale.itemId, date, sale_price: price / 100,
+        etransfer: sale.etransfer / 100, cash: sale.cash / 100, fees: sale.fees / 100, shipping: sale.shipping / 100,
+        cogs: cogs / 100, net_profit: profit / 100, platform: sale.platform }),
+      { updateCells: { start: { sheetId: ids.Inventory, rowIndex: index + 1, columnIndex: inventory.head.indexOf("status") },
+        rows: [{ values: [cell("Sold")] }], fields: "userEnteredValue" } },
+      ...money.filter(([, cents]) => cents !== 0).map(([account, cents, type], n) =>
+        append(ids.Transactions, ledger.head, { txn_id: `${saleId}-${n}`, date, account, signed_amount: cents / 100, type, source_id: saleId })),
+    ];
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    const after = await rows(id, "Inventory");
+    if (after.list.find((r) => r.item_id === sale.itemId)?.status !== "Sold") throw new Error("Could not confirm the sale. Check your sheet.");
+    return "saved";
+  }
+
+  async function setOpening(id, bank, cash, today) {
+    await assertTest(id);
+    const ledger = await rows(id, "Transactions");
+    if (ledger.list.some((t) => t.type === "opening")) return "already saved";
+    const ids = await sheetIds(id);
+    const date = dateSerial(today);
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests: [["bank", bank], ["cash", cash]].map(([account, cents]) =>
+      append(ids.Transactions, ledger.head, { txn_id: `opening-${account}`, date, account, signed_amount: cents / 100, type: "opening", source_id: "" })) });
+    return "saved";
+  }
+
+  async function load(id) {
+    const [inventory, sales, ledger] = [await rows(id, "Inventory"), await rows(id, "Sales"), await rows(id, "Transactions")];
+    const cents = (list, key) => list.reduce((a, r) => a + Math.round(r[key] * 100), 0);
+    return {
+      items: inventory.list, sales: sales.list, profit: cents(sales.list, "net_profit"),
+      bank: cents(ledger.list.filter((t) => t.account === "bank"), "signed_amount"),
+      cash: cents(ledger.list.filter((t) => t.account === "cash"), "signed_amount"),
+      hasOpening: ledger.list.some((t) => t.type === "opening"),
+    };
+  }
+  return { findOrCreate, upgrade, addItem, sell, setOpening, load };
 }
