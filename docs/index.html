@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; connect-src https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; style-src 'unsafe-inline' https://accounts.google.com">
+<title>Inventory (TEST)</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f6f5,#10201d);--card:light-dark(#fff,#19302c);--ink:light-dark(#14302b,#e5f0ed);--accent:#0f7a66}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+header{background:#f2c14e;color:#222;padding:8px 16px;font-weight:600}
+main{max-width:640px;margin:auto;padding:16px}
+form,li{background:var(--card);border-radius:10px;padding:14px}
+label{display:block;margin-bottom:10px}
+input,select,button{box-sizing:border-box;width:100%;min-height:44px;font:inherit}
+button{background:var(--accent);color:#fff;border:0;border-radius:8px;margin:6px 0}
+ul{list-style:none;padding:0}li{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px}
+</style></head><body>
+<header>TEST mode. Use made-up items only.</header>
+<main>
+<h1>Inventory</h1>
+<p id="status" role="status">Connect your Google account to start.</p>
+<label id="setup">Google client ID (asked once per device)<input id="clientId" autocomplete="off"></label>
+<button id="connect">Connect</button>
+<form id="form" hidden>
+<label>Category<select name="category"><option>Laptop</option><option>Car</option><option>Phone</option><option>Other</option></select></label>
+<label>Item<input name="title" required></label>
+<label>Cost<input name="cost" inputmode="decimal" required></label>
+<label>Date bought<input name="date" type="date" required></label>
+<label>Paid from<select name="paidFrom"><option value="bank">Bank</option><option value="cash">Cash</option><option value="owned">I already owned it</option></select></label>
+<label>Notes<input name="notes"></label>
+<button>Save item</button>
+</form>
+<p id="total"></p><ul id="list"></ul>
+</main>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script type="module" src="app.js"></script>
+</body></html>
