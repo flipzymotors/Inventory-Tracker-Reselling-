@@ -1,9 +1,10 @@
 export const TITLE = "Inventory TEST (app)";
 export const TABS = {
-  Inventory: ["item_id", "category", "title", "status", "source", "acquired_date", "cost", "notes", "created_at"],
+  Inventory: ["item_id", "category", "title", "status", "source", "acquired_date", "cost", "notes", "created_at", "lot_id"],
   Transactions: ["txn_id", "date", "account", "signed_amount", "type", "source_id"],
   Settings: ["key", "value"],
   Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform"],
+  Lots: ["lot_id", "date", "supplier", "item_count", "purchase_price", "extra_costs", "total_cost", "method", "paid_from"],
 };
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 const cell = (v) => ({ userEnteredValue: typeof v === "number" ? { numberValue: v } : { stringValue: String(v) } });
@@ -15,6 +16,29 @@ export function parseMoney(text) {
   return Number(m[1]) * 100 + Number((m[2] ?? "").padEnd(2, "0"));
 }
 export const dateSerial = (iso) => (Date.parse(iso) - Date.UTC(1899, 11, 30)) / 86400000;
+
+export function parseLines(text) {
+  const items = String(text).split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
+    const [title, amount] = line.split("|").map((p) => p.trim());
+    return { title, amount };
+  });
+  if (!items.length) throw new Error("List at least one item, one per line.");
+  return items;
+}
+export function allocate(total, items, method) {
+  const values = method === "equal" ? items.map(() => 1) : items.map((i) => parseMoney(i.amount ?? ""));
+  const sum = values.reduce((a, b) => a + b, 0);
+  if (method === "manual") {
+    if (sum !== total) throw new Error(`Item costs add up to $${(sum / 100).toFixed(2)}, but the lot total is $${(total / 100).toFixed(2)}.`);
+    return values;
+  }
+  if (!sum) throw new Error("At least one weight must be above zero.");
+  const out = values.map((v) => Math.floor((total * v) / sum));
+  const order = values.map((v, i) => [(total * v) % sum, i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  const left = total - out.reduce((a, b) => a + b, 0);
+  for (let n = 0; n < left; n++) out[order[n][1]]++;
+  return out;
+}
 
 export function client(token, fetcher = fetch) {
   async function call(url, body) {
@@ -88,26 +112,57 @@ export function client(token, fetcher = fetch) {
   }
   const sheetIds = async (id) => Object.fromEntries((await call(`${SHEETS}/${id}?fields=sheets.properties`))
     .sheets.map((s) => [s.properties.title, s.properties.sheetId]));
-  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit"];
+  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost"];
   const row = (head, record) => ({ values: head.map((h) => {
     const c = cell(record[h] ?? "");
     if (moneyColumns.includes(h)) return format(c, "CURRENCY", "$#,##0.00");
-    return h === "date" ? format(c, "DATE", "yyyy-mm-dd") : c;
+    if (h === "cost") return format(c, "CURRENCY", "$#,##0.00");
+    return h === "date" || h === "acquired_date" ? format(c, "DATE", "yyyy-mm-dd") : c;
   }) });
   const append = (sheetId, head, record) =>
     ({ appendCells: { sheetId, rows: [row(head, record)], fields: "userEnteredValue,userEnteredFormat.numberFormat" } });
 
-  // Adds the Sales tab to a TEST sheet made by the first version. Existing rows are not touched.
+  // Adds missing tabs and columns to a TEST sheet. Existing rows are not touched.
   async function upgrade(id) {
     await assertTest(id);
     const ids = await sheetIds(id);
-    if ("Sales" in ids) return;
-    const sheetId = Math.max(...Object.values(ids)) + 1;
-    await call(`${SHEETS}/${id}:batchUpdate`, { requests: [
-      { addSheet: { properties: { sheetId, title: "Sales", gridProperties: { frozenRowCount: 1 } } } },
-      { appendCells: { sheetId, rows: [{ values: TABS.Sales.map(cell) }], fields: "userEnteredValue" } },
-      { setBasicFilter: { filter: { range: { sheetId } } } },
-    ] });
+    let next = Math.max(...Object.values(ids));
+    const requests = [];
+    for (const [title, names] of Object.entries(TABS)) {
+      let sheetId = ids[title], head = [];
+      if (sheetId === undefined) {
+        sheetId = ++next;
+        requests.push({ addSheet: { properties: { sheetId, title, gridProperties: { frozenRowCount: 1 } } } });
+      } else head = (await call(`${SHEETS}/${id}/values/${title}!1:1`)).values?.[0] ?? [];
+      const missing = names.filter((n) => !head.includes(n));
+      if (missing.length) requests.push({ updateCells: { start: { sheetId, rowIndex: 0, columnIndex: head.length },
+        rows: [{ values: missing.map(cell) }], fields: "userEnteredValue" } });
+    }
+    if (requests.length) await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+  }
+
+  // One lot, its items and its payment are saved in a single request.
+  async function buyLot(id, lot, now = new Date()) {
+    await assertTest(id);
+    const lots = await rows(id, "Lots");
+    if (lots.list.some((l) => l.lot_id === lot.id)) return "already saved";
+    const items = parseLines(lot.lines);
+    const total = lot.price + lot.extra;
+    const costs = allocate(total, items, lot.method);
+    const inventory = await rows(id, "Inventory");
+    const ledger = await rows(id, "Transactions");
+    const ids = await sheetIds(id);
+    const date = dateSerial(lot.date);
+    const requests = [append(ids.Lots, lots.head, { lot_id: lot.id, date, supplier: lot.supplier, item_count: items.length,
+      purchase_price: lot.price / 100, extra_costs: lot.extra / 100, total_cost: total / 100, method: lot.method, paid_from: lot.paidFrom })];
+    items.forEach((item, n) => requests.push(append(ids.Inventory, inventory.head, {
+      item_id: `${lot.id}-${n + 1}`, category: lot.category, title: item.title, status: "In Stock",
+      source: "bulk", acquired_date: date, cost: costs[n] / 100, notes: "", created_at: now.toISOString(), lot_id: lot.id })));
+    if (lot.paidFrom !== "owned") requests.push(append(ids.Transactions, ledger.head, {
+      txn_id: `txn-${lot.id}`, date, account: lot.paidFrom, signed_amount: -total / 100, type: "purchase", source_id: lot.id }));
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    if (!(await rows(id, "Lots")).list.some((l) => l.lot_id === lot.id)) throw new Error("Could not confirm the save. Press Save again.");
+    return "saved";
   }
 
   async function sell(id, sale) {
@@ -158,11 +213,11 @@ export function client(token, fetcher = fetch) {
     const [inventory, sales, ledger] = [await rows(id, "Inventory"), await rows(id, "Sales"), await rows(id, "Transactions")];
     const cents = (list, key) => list.reduce((a, r) => a + Math.round(r[key] * 100), 0);
     return {
-      items: inventory.list, sales: sales.list, profit: cents(sales.list, "net_profit"),
+      items: inventory.list, sales: sales.list, lots: (await rows(id, "Lots")).list, profit: cents(sales.list, "net_profit"),
       bank: cents(ledger.list.filter((t) => t.account === "bank"), "signed_amount"),
       cash: cents(ledger.list.filter((t) => t.account === "cash"), "signed_amount"),
       hasOpening: ledger.list.some((t) => t.type === "opening"),
     };
   }
-  return { findOrCreate, upgrade, addItem, sell, setOpening, load };
+  return { findOrCreate, upgrade, buyLot, addItem, sell, setOpening, load };
 }

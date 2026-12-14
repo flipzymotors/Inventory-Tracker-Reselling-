@@ -6,35 +6,53 @@ let api, sheetId, itemId = crypto.randomUUID();
 $("clientId").value = localStorage.getItem("clientId") ?? "";
 $("setup").hidden = !!$("clientId").value;
 
-let selling;
+let selling, data, lotId = crypto.randomUUID();
 const cents = (text) => parseMoney(text || "0");
+const el = (tag, ...children) => { const e = document.createElement(tag); e.append(...children); return e; };
+const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
 
-async function refresh() {
-  const data = await api.load(sheetId);
-  $("list").replaceChildren(...[...data.items].reverse().map((i) => {
-    const li = document.createElement("li"), name = document.createElement("span");
+function show(view) {
+  for (const id of ["stock", "add", "bulk"]) $(id).hidden = id !== view;
+  document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
+}
+document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
+
+function render() {
+  const supplier = (i) => data.lots.find((l) => l.lot_id === i.lot_id)?.supplier ?? "";
+  const query = $("search").value.toLowerCase(), status = $("filter").value;
+  const shown = data.items.filter((i) => (!status || i.status === status) && `${i.title} ${supplier(i)}`.toLowerCase().includes(query));
+  $("list").replaceChildren(...shown.reverse().map((i) => {
     const sale = data.sales.find((s) => s.item_id === i.item_id);
-    name.textContent = `${i.title} (cost ${money(i.cost)})`;
-    li.append(name);
-    if (sale) li.append(`Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit)}`);
-    else {
-      const button = document.createElement("button");
-      button.textContent = "Sell";
-      button.onclick = () => {
-        selling = i.item_id;
-        $("sell").reset();
-        $("sellTitle").textContent = `Sell ${i.title}`;
-        $("sell").hidden = false;
-        $("sell").scrollIntoView();
-      };
-      li.append(button);
-    }
+    const detail = sale ? `Cost ${money(i.cost)}. Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit)}` : `Cost ${money(i.cost)}`;
+    const li = el("li", el("div", i.title, el("small", supplier(i) ? `${detail}. From ${supplier(i)}` : detail)));
+    if (!sale) li.append(button("Sell", () => {
+      selling = i.item_id;
+      $("sell").reset();
+      $("sellTitle").textContent = `Sell ${i.title}`;
+      $("sell").hidden = false;
+      $("sell").scrollIntoView();
+    }));
     return li;
   }));
+  $("lots").replaceChildren(...[...data.lots].reverse().map((l) => {
+    const items = data.items.filter((i) => i.lot_id === l.lot_id);
+    const sold = data.sales.filter((s) => items.some((i) => i.item_id === s.item_id));
+    const back = sold.reduce((a, s) => a + Number(s.sale_price), 0);
+    return el("li", el("div", l.supplier, el("small", `${sold.length} of ${items.length} sold. ${money(back)} back on ${money(l.total_cost)}`)),
+      button("View", () => { $("search").value = l.supplier; $("filter").value = ""; render(); }));
+  }));
+}
+$("search").oninput = $("filter").onchange = render;
+
+async function refresh() {
+  data = await api.load(sheetId);
   const stock = data.items.filter((i) => i.status === "In Stock");
-  $("total").textContent = `${stock.length} in stock, ${money(stock.reduce((a, i) => a + Number(i.cost), 0))} at cost. ` +
-    `Profit from sales ${money(data.profit / 100)}. Bank ${money(data.bank / 100)}, cash ${money(data.cash / 100)}.`;
+  $("stats").replaceChildren(...[
+    ["Bank", money(data.bank / 100)], ["Cash", money(data.cash / 100)], ["Profit from sales", money(data.profit / 100)],
+    ["Stock at cost", money(stock.reduce((a, i) => a + Number(i.cost), 0))], ["In stock", stock.length], ["Sold", data.sales.length],
+  ].map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
   $("opening").hidden = data.hasOpening;
+  render();
 }
 
 async function submit(event, work) {
@@ -48,6 +66,12 @@ async function submit(event, work) {
     await refresh();
   } catch (e) { say(e.message); } finally { button.disabled = false; }
 }
+$("lot").onsubmit = (event) => submit(event, async (d) => {
+  await api.buyLot(sheetId, { ...d, id: lotId, price: cents(d.price), extra: cents(d.extra) });
+  lotId = crypto.randomUUID();
+  event.target.reset();
+  show("stock");
+});
 $("cancel").onclick = () => ($("sell").hidden = true);
 $("sell").onsubmit = (event) => submit(event, async (d) => {
   await api.sell(sheetId, { ...d, itemId: selling, etransfer: cents(d.etransfer), cash: cents(d.cash), fees: cents(d.fees), shipping: cents(d.shipping) });
@@ -73,7 +97,7 @@ $("connect").onclick = () => {
         sheetId = await api.findOrCreate();
         await api.upgrade(sheetId);
         await refresh();
-        $("form").hidden = false; $("setup").hidden = true;
+        $("form").hidden = false; $("app").hidden = false; $("connect").textContent = "Reconnect"; $("setup").hidden = true;
         say("Connected.");
       } catch (e) { say(e.message); }
     },
