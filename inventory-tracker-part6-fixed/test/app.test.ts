@@ -1,0 +1,132 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { client, TABS } from "../docs/logic.js";
+
+// A stand-in for Google that keeps rows in memory.
+function fake(environment = "TEST") {
+  const data: Record<string, unknown[][]> = {
+    Inventory: [TABS.Inventory], Transactions: [TABS.Transactions],
+    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], LaptopDetails: [TABS.LaptopDetails], CarDetails: [TABS.CarDetails], History: [TABS.History], Photos: [TABS.Photos], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
+  };
+  const names = Object.keys(data);
+  const state = { data, writes: 0, loseReply: false };
+  const fetcher = async (url: string, options: { body?: string }) => {
+    let reply: unknown = { sheets: names.map((title, sheetId) => ({ properties: { title, sheetId } })) };
+    const tab = /values\/(\w+)/.exec(url)?.[1];
+    if (tab) reply = { values: data[tab] };
+    if (url.endsWith(":batchUpdate")) {
+      state.writes++;
+      const value = (c: any) => Object.values(c.userEnteredValue)[0];
+      for (const { appendCells: a, updateCells: u } of JSON.parse(options.body!).requests) {
+        if (a) data[names[a.sheetId]!]!.push(a.rows[0].values.map(value));
+        if (u) data[names[u.start.sheetId]!]![u.start.rowIndex]![u.start.columnIndex] = value(u.rows[0].values[0]);
+      }
+      if (state.loseReply) { state.loseReply = false; throw new Error("network dropped"); }
+    }
+    if (url.includes("/drive/v3/files")) reply = { files: [{ id: "folder" }], id: "file1" };
+    return { ok: true, status: 200, json: async () => reply };
+  };
+  return { state, api: client("token", fetcher) };
+}
+const item = { id: "a1", category: "Laptop", title: "Test laptop", cents: 25050, date: "2026-12-13", paidFrom: "cash", notes: "" };
+
+test("a retry after a lost reply does not duplicate the item", async () => {
+  const { state, api } = fake();
+  state.loseReply = true;
+  await assert.rejects(api.addItem("s", item), /network/);
+  assert.equal(await api.addItem("s", item), "already saved");
+  assert.equal(state.writes, 1);
+  assert.equal(state.data.Inventory!.length, 2);
+  assert.equal(state.data.Transactions![1]![3], -250.5);
+});
+
+test("existing stock does not touch bank or cash", async () => {
+  const { state, api } = fake();
+  await api.addItem("s", { ...item, paidFrom: "owned" });
+  assert.equal(state.data.Transactions!.length, 1);
+});
+
+test("refuses to write to a sheet that is not TEST", async () => {
+  const { state, api } = fake("PRODUCTION");
+  await assert.rejects(api.addItem("s", item), /not a TEST sheet/);
+  assert.equal(state.writes, 0);
+});
+
+const sale = { itemId: "a1", etransfer: 30000, cash: 5000, fees: 1000, shipping: 0, costsFrom: "cash", date: "2026-12-14", platform: "" };
+
+test("a split sale updates profit and balances, and cannot be saved twice", async () => {
+  const { state, api } = fake();
+  await api.setOpening("s", 100000, 50000, "2026-12-01");
+  await api.addItem("s", item);
+  state.loseReply = true;
+  await assert.rejects(api.sell("s", sale), /network/);
+  assert.equal(await api.sell("s", sale), "already saved");
+  const data = await api.load("s");
+  assert.equal(data.profit, 8950);
+  assert.equal(data.bank, 130000);
+  assert.equal(data.cash, 28950);
+  assert.equal(data.items[0]!.status, "Sold");
+  assert.equal(data.sales.length, 1);
+});
+
+test("a sale dated before the purchase is refused", async () => {
+  const { state, api } = fake();
+  await api.addItem("s", item);
+  await assert.rejects(api.sell("s", { ...sale, date: "2026-01-01" }), /before/);
+  assert.equal(state.writes, 1);
+});
+
+test("a bulk purchase reconciles and is saved once", async () => {
+  const { state, api } = fake();
+  const lot = { id: "L1", price: 10000, extra: 0, date: "2026-12-01", supplier: "Test", category: "Laptop", paidFrom: "bank", method: "equal", lines: "A\nB\nC" };
+  await api.buyLot("s", lot);
+  assert.equal(await api.buyLot("s", lot), "already saved");
+  const data = await api.load("s");
+  assert.deepEqual(data.items.map((i: any) => i.cost), [33.34, 33.33, 33.33]);
+  assert.equal(data.bank, -10000);
+  await assert.rejects(api.buyLot("s", { ...lot, id: "L2", method: "manual", lines: "A | 50" }), /add up/);
+  assert.equal(state.writes, 1);
+});
+
+test("repairs lower profit, and undo restores stock and balances", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  const repair = { id: "r1", kind: "repair", itemId: "a1", cents: 4000, date: "2026-12-14", paidFrom: "cash", description: "Screen" };
+  await api.addCost("s", repair);
+  assert.equal(await api.addCost("s", repair), "already saved");
+  assert.equal((await api.load("s")).profit, 0);
+  await api.sell("s", sale);
+  assert.equal((await api.load("s")).profit, 4950);
+  const saleId = (await api.load("s")).sales[0]!.sale_id as string;
+  await api.undo("s", "sale", saleId, "2026-12-14");
+  assert.equal(await api.undo("s", "sale", saleId, "2026-12-14"), "already saved");
+  let data = await api.load("s");
+  assert.deepEqual([data.profit, data.bank, data.cash, data.items[0]!.status], [0, 0, -29050, "In Stock"]);
+  await assert.rejects(api.undo("s", "item", "a1", "2026-12-14"), /no repairs/);
+  await api.sell("s", sale);
+  assert.equal((await api.load("s")).sales.length, 1);
+  await api.undo("s", "repair", "r1", "2026-12-14");
+  data = await api.load("s");
+  assert.equal(data.profit, 8950);
+});
+
+test("edits save specs and history once, and reject a stale screen", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  const edit = { eventId: "e1", itemId: "a1", version: 0, title: "Renamed", notes: "", listPrice: 40000, specs: { cpu: "i5" } };
+  await api.saveDetails("s", edit);
+  assert.equal(await api.saveDetails("s", edit), "already saved");
+  const page = await api.itemPage("s", "a1");
+  assert.deepEqual([page.item!.title, page.item!.list_price, page.item!.original_list_price, page.specs.cpu, page.history.length], ["Renamed", 400, 400, "i5", 1]);
+  await assert.rejects(api.saveDetails("s", { ...edit, eventId: "e2" }), /another screen/);
+});
+
+test("photos are recorded once and removal keeps the row", async () => {
+  const { state, api } = fake();
+  await api.addItem("s", item);
+  await api.addPhoto("s", "a1", "p1", new Blob(["x"]));
+  assert.equal(await api.addPhoto("s", "a1", "p1", new Blob(["x"])), "already saved");
+  await api.removePhoto("s", "p1");
+  assert.equal((await api.itemPage("s", "a1")).photos.length, 0);
+  assert.equal(state.data.Photos!.length, 2);
+});
