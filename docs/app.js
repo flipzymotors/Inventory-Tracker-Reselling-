@@ -12,7 +12,7 @@ const el = (tag, ...children) => { const e = document.createElement(tag); e.appe
 const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
 
 function show(view) {
-  for (const id of ["stock", "add", "bulk", "costs"]) $(id).hidden = id !== view;
+  for (const id of ["stock", "add", "bulk", "costs", "item"]) $(id).hidden = id !== view;
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
 }
 document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
@@ -27,6 +27,7 @@ function render() {
     let detail = `Cost ${money(Number(i.cost) + extras(i))}`;
     if (sale) detail += `. Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit - extras(i))}`;
     const li = el("li", el("div", i.title, el("small", supplier(i) ? `${detail}. From ${supplier(i)}` : detail)));
+    li.append(button("Open", () => open(i.item_id).catch((e) => say(e.message))));
     if (sale) li.append(button("Undo sale", () => undo("sale", sale.sale_id, `Undo the sale of ${i.title}?`)));
     else {
       li.append(button("Sell", () => {
@@ -64,6 +65,79 @@ async function undo(type, key, question) {
     await refresh();
   } catch (e) { say(e.message); }
 }
+let page, eventId;
+const day = (serial) => new Date((serial - 25569) * 86400000).toISOString().slice(0, 10);
+
+async function open(itemId) {
+  say("Loading…");
+  page = await api.itemPage(sheetId, itemId);
+  eventId = crypto.randomUUID();
+  const { item, specs, fields } = page, form = $("edit");
+  const sale = data.sales.find((s) => s.item_id === itemId);
+  const costs = data.costs.filter((c) => c.item_id === itemId);
+  const total = Number(item.cost) + costs.reduce((a, c) => a + Number(c.amount), 0);
+  const held = Math.floor((sale ? sale.date : Date.now() / 86400000 + 25569) - item.acquired_date);
+  $("itemName").textContent = item.title;
+  $("itemSummary").textContent = `${item.status}. Bought ${day(item.acquired_date)} for ${money(item.cost)}, total cost ${money(total)}. Held ${held} days.` +
+    (sale ? ` Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit - (total - item.cost))}.`
+      : item.list_price !== "" && item.list_price !== undefined ? ` Profit at asking price ${money(item.list_price - total)}.` : "");
+  form.title.value = item.title;
+  form.notes.value = item.notes;
+  form.listPrice.value = item.list_price ?? "";
+  $("specs").replaceChildren(...fields.map((f) => {
+    const input = el("input");
+    input.name = f;
+    input.value = specs[f] ?? "";
+    return el("label", f.replaceAll("_", " "), input);
+  }));
+  $("history").replaceChildren(...[
+    `${day(item.acquired_date)}: Purchased`,
+    ...costs.map((c) => `${day(c.date)}: ${c.kind} ${money(c.amount)}, ${c.description}`),
+    ...page.history.map((h) => `${h.timestamp.slice(0, 10)}: ${h.action}`),
+    ...(sale ? [`${day(sale.date)}: Sold`] : []),
+  ].sort().map((text) => el("li", text)));
+  $("photos").replaceChildren();
+  show("item");
+  for (const p of page.photos) {
+    const img = el("img");
+    img.alt = item.title;
+    img.src = URL.createObjectURL(await api.photoBlob(p.file_id));
+    $("photos").append(el("figure", img, button("Remove", async () => {
+      if (!confirm("Remove this photo?")) return;
+      try { await api.removePhoto(sheetId, p.photo_id); await open(itemId); } catch (e) { say(e.message); }
+    })));
+  }
+  say("Ready.");
+}
+$("back").onclick = () => show("stock");
+
+async function shrink(file) {
+  const image = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+  const canvas = el("canvas");
+  canvas.width = Math.round(image.width * scale);
+  canvas.height = Math.round(image.height * scale);
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  return new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.82));
+}
+$("photoInput").onchange = async (event) => {
+  const itemId = page.item.item_id;
+  try {
+    for (const file of event.target.files) {
+      say("Uploading photo…");
+      await api.addPhoto(sheetId, itemId, crypto.randomUUID(), await shrink(file));
+    }
+    await open(itemId);
+  } catch (e) { say(e.message); }
+  event.target.value = "";
+};
+$("edit").onsubmit = (event) => submit(event, async (d) => {
+  const { title, notes, listPrice, ...specs } = d;
+  await api.saveDetails(sheetId, { eventId, itemId: page.item.item_id, version: Number(page.item.version || 0),
+    title, notes, specs, listPrice: listPrice === "" ? null : parseMoney(listPrice) });
+  await refresh();
+  await open(page.item.item_id);
+});
 $("search").oninput = $("filter").onchange = render;
 
 async function refresh() {

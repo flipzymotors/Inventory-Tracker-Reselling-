@@ -6,7 +6,7 @@ import { client, TABS } from "../docs/logic.js";
 function fake(environment = "TEST") {
   const data: Record<string, unknown[][]> = {
     Inventory: [TABS.Inventory], Transactions: [TABS.Transactions],
-    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
+    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], LaptopDetails: [TABS.LaptopDetails], CarDetails: [TABS.CarDetails], History: [TABS.History], Photos: [TABS.Photos], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
   };
   const names = Object.keys(data);
   const state = { data, writes: 0, loseReply: false };
@@ -23,6 +23,7 @@ function fake(environment = "TEST") {
       }
       if (state.loseReply) { state.loseReply = false; throw new Error("network dropped"); }
     }
+    if (url.includes("/drive/v3/files")) reply = { files: [{ id: "folder" }], id: "file1" };
     return { ok: true, status: 200, json: async () => reply };
   };
   return { state, api: client("token", fetcher) };
@@ -107,4 +108,25 @@ test("repairs lower profit, and undo restores stock and balances", async () => {
   await api.undo("s", "repair", "r1", "2026-12-14");
   data = await api.load("s");
   assert.equal(data.profit, 8950);
+});
+
+test("edits save specs and history once, and reject a stale screen", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  const edit = { eventId: "e1", itemId: "a1", version: 0, title: "Renamed", notes: "", listPrice: 40000, specs: { cpu: "i5" } };
+  await api.saveDetails("s", edit);
+  assert.equal(await api.saveDetails("s", edit), "already saved");
+  const page = await api.itemPage("s", "a1");
+  assert.deepEqual([page.item!.title, page.item!.list_price, page.item!.original_list_price, page.specs.cpu, page.history.length], ["Renamed", 400, 400, "i5", 1]);
+  await assert.rejects(api.saveDetails("s", { ...edit, eventId: "e2" }), /another screen/);
+});
+
+test("photos are recorded once and removal keeps the row", async () => {
+  const { state, api } = fake();
+  await api.addItem("s", item);
+  await api.addPhoto("s", "a1", "p1", new Blob(["x"]));
+  assert.equal(await api.addPhoto("s", "a1", "p1", new Blob(["x"])), "already saved");
+  await api.removePhoto("s", "p1");
+  assert.equal((await api.itemPage("s", "a1")).photos.length, 0);
+  assert.equal(state.data.Photos!.length, 2);
 });

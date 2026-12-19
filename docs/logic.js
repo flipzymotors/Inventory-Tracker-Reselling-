@@ -1,8 +1,12 @@
 export const TITLE = "Inventory TEST (app)";
 export const TABS = {
-  Inventory: ["item_id", "category", "title", "status", "source", "acquired_date", "cost", "notes", "created_at", "lot_id"],
+  Inventory: ["item_id", "category", "title", "status", "source", "acquired_date", "cost", "notes", "created_at", "lot_id", "list_price", "original_list_price", "listed_date", "version"],
   Transactions: ["txn_id", "date", "account", "signed_amount", "type", "source_id"],
   Settings: ["key", "value"],
+  LaptopDetails: ["item_id", "brand", "model", "cpu", "ram", "storage", "gpu", "screen", "serial", "battery_health", "condition", "cosmetic", "accessories"],
+  CarDetails: ["item_id", "year", "make", "model", "mileage_km", "vin", "condition"],
+  History: ["event_id", "timestamp", "item_id", "action", "before", "after"],
+  Photos: ["photo_id", "item_id", "file_id", "removed_at"],
   Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform", "reverses_id"],
   Repairs: ["repair_id", "item_id", "date", "description", "cost", "reverses_id"],
   Expenses: ["expense_id", "item_id", "date", "category", "description", "amount", "reverses_id"],
@@ -95,7 +99,7 @@ export function client(token, fetcher = fetch) {
       const values = head.map((h) => {
         const c = cell(record[h] ?? "");
         if (h === "cost" || h === "signed_amount") return format(c, "CURRENCY", "$#,##0.00");
-        return h === "date" || h === "acquired_date" ? format(c, "DATE", "yyyy-mm-dd") : c;
+        return ["date", "acquired_date", "listed_date"].includes(h) && c.userEnteredValue.numberValue ? format(c, "DATE", "yyyy-mm-dd") : c;
       });
       return { appendCells: { sheetId, rows: [{ values }], fields: "userEnteredValue,userEnteredFormat.numberFormat" } };
     };
@@ -116,12 +120,12 @@ export function client(token, fetcher = fetch) {
   }
   const sheetIds = async (id) => Object.fromEntries((await call(`${SHEETS}/${id}?fields=sheets.properties`))
     .sheets.map((s) => [s.properties.title, s.properties.sheetId]));
-  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost", "amount"];
+  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost", "amount", "list_price", "original_list_price"];
   const row = (head, record) => ({ values: head.map((h) => {
     const c = cell(record[h] ?? "");
     if (moneyColumns.includes(h)) return format(c, "CURRENCY", "$#,##0.00");
     if (h === "cost") return format(c, "CURRENCY", "$#,##0.00");
-    return h === "date" || h === "acquired_date" ? format(c, "DATE", "yyyy-mm-dd") : c;
+    return ["date", "acquired_date", "listed_date"].includes(h) && c.userEnteredValue.numberValue ? format(c, "DATE", "yyyy-mm-dd") : c;
   }) });
   const append = (sheetId, head, record) =>
     ({ appendCells: { sheetId, rows: [row(head, record)], fields: "userEnteredValue,userEnteredFormat.numberFormat" } });
@@ -288,5 +292,90 @@ export function client(token, fetcher = fetch) {
       hasOpening: tables.Transactions.some((t) => t.type === "opening"),
     };
   }
-  return { findOrCreate, upgrade, buyLot, addCost, undo, addItem, sell, setOpening, load };
+  const setCells = (sheetId, table, index, record) => Object.entries(record).map(([h, v]) => ({ updateCells: {
+    start: { sheetId, rowIndex: index + 1, columnIndex: table.head.indexOf(h) },
+    rows: [row([h], { [h]: v })], fields: "userEnteredValue,userEnteredFormat.numberFormat" } }));
+  const detailsTab = (category) => ({ Laptop: "LaptopDetails", Car: "CarDetails" })[category];
+
+  async function itemPage(id, itemId) {
+    const item = (await rows(id, "Inventory")).list.find((r) => r.item_id === itemId);
+    const tab = detailsTab(item.category);
+    return {
+      item, fields: tab ? TABS[tab].slice(1) : [],
+      specs: (tab && (await rows(id, tab)).list.find((r) => r.item_id === itemId)) || {},
+      history: (await rows(id, "History")).list.filter((r) => r.item_id === itemId),
+      photos: (await rows(id, "Photos")).list.filter((r) => r.item_id === itemId && !r.removed_at),
+    };
+  }
+
+  async function saveDetails(id, edit, now = new Date()) {
+    await assertTest(id);
+    const history = await rows(id, "History");
+    if (history.list.some((h) => h.event_id === edit.eventId)) return "already saved";
+    const inventory = await rows(id, "Inventory");
+    const index = inventory.list.findIndex((r) => r.item_id === edit.itemId);
+    const item = inventory.list[index];
+    if (Number(item.version || 0) !== edit.version) throw new Error("This item changed on another screen. Reopen it and try again.");
+    const changes = { title: edit.title, notes: edit.notes, version: edit.version + 1 };
+    const price = edit.listPrice === null ? "" : edit.listPrice / 100;
+    if (price !== item.list_price) {
+      changes.list_price = price;
+      if (price !== "" && !item.original_list_price) {
+        changes.original_list_price = price;
+        changes.listed_date = Math.floor(now.getTime() / 86400000) + 25569;
+      }
+    }
+    const ids = await sheetIds(id);
+    const requests = setCells(ids.Inventory, inventory, index, changes);
+    let before = { title: item.title, notes: item.notes, list_price: item.list_price };
+    const tab = detailsTab(item.category);
+    if (tab) {
+      const table = await rows(id, tab);
+      const at = table.list.findIndex((r) => r.item_id === edit.itemId);
+      const record = Object.fromEntries(TABS[tab].map((h) => [h, h === "item_id" ? edit.itemId : edit.specs[h] ?? ""]));
+      requests.push(...(at < 0 ? [append(ids[tab], table.head, record)] : setCells(ids[tab], table, at, record)));
+      before = { ...before, ...table.list[at] };
+    }
+    requests.push(append(ids.History, history.head, { event_id: edit.eventId, timestamp: now.toISOString(), item_id: edit.itemId,
+      action: "price" in changes || "list_price" in changes ? "Price updated" : "Details edited",
+      before: JSON.stringify(before), after: JSON.stringify({ title: edit.title, notes: edit.notes, list_price: price, ...edit.specs }) }));
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    return "saved";
+  }
+
+  const DRIVE = "https://www.googleapis.com/drive/v3/files";
+  async function photoFolder() {
+    const name = "Inventory TEST photos", mimeType = "application/vnd.google-apps.folder";
+    const q = encodeURIComponent(`name='${name}' and mimeType='${mimeType}' and trashed=false`);
+    const found = (await call(`${DRIVE}?q=${q}`)).files?.[0];
+    return (found ?? (await call(DRIVE, { name, mimeType }))).id;
+  }
+  async function addPhoto(id, itemId, photoId, blob) {
+    await assertTest(id);
+    const photos = await rows(id, "Photos");
+    if (photos.list.some((p) => p.photo_id === photoId)) return "already saved";
+    const meta = JSON.stringify({ name: `${photoId}.jpg`, parents: [await photoFolder()] });
+    const body = new Blob([`--x\r\nContent-Type: application/json\r\n\r\n${meta}\r\n--x\r\nContent-Type: image/jpeg\r\n\r\n`, blob, "\r\n--x--"]);
+    const res = await fetcher("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "multipart/related; boundary=x" }, body });
+    if (!res.ok) throw new Error(`The photo did not upload (${res.status}).`);
+    const fileId = (await res.json()).id;
+    const ids = await sheetIds(id);
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests: [append(ids.Photos, photos.head, { photo_id: photoId, item_id: itemId, file_id: fileId })] });
+    return "saved";
+  }
+  async function removePhoto(id, photoId) {
+    await assertTest(id);
+    const photos = await rows(id, "Photos");
+    const ids = await sheetIds(id);
+    const at = photos.list.findIndex((p) => p.photo_id === photoId);
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests: setCells(ids.Photos, photos, at, { removed_at: new Date().toISOString() }) });
+  }
+  async function photoBlob(fileId) {
+    const res = await fetcher(`${DRIVE}/${fileId}?alt=media`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error("A photo could not be loaded.");
+    return res.blob();
+  }
+
+  return { itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, addItem, sell, setOpening, load };
 }
