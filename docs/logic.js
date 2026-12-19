@@ -5,6 +5,8 @@ export const TABS = {
   Settings: ["key", "value"],
   LaptopDetails: ["item_id", "brand", "model", "cpu", "ram", "storage", "gpu", "screen", "serial", "battery_health", "condition", "cosmetic", "accessories"],
   CarDetails: ["item_id", "year", "make", "model", "mileage_km", "vin", "condition"],
+  Loans: ["entry_id", "loan_id", "date", "lender", "kind", "principal", "interest", "account", "reverses_id"],
+  Reconciliations: ["rec_id", "date", "account", "actual_balance", "calculated_balance", "difference"],
   History: ["event_id", "timestamp", "item_id", "action", "before", "after"],
   Photos: ["photo_id", "item_id", "file_id", "removed_at"],
   Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform", "reverses_id"],
@@ -120,7 +122,7 @@ export function client(token, fetcher = fetch) {
   }
   const sheetIds = async (id) => Object.fromEntries((await call(`${SHEETS}/${id}?fields=sheets.properties`))
     .sheets.map((s) => [s.properties.title, s.properties.sheetId]));
-  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost", "amount", "list_price", "original_list_price"];
+  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost", "amount", "list_price", "original_list_price", "principal", "interest", "actual_balance", "calculated_balance", "difference"];
   const row = (head, record) => ({ values: head.map((h) => {
     const c = cell(record[h] ?? "");
     if (moneyColumns.includes(h)) return format(c, "CURRENCY", "$#,##0.00");
@@ -255,7 +257,10 @@ export function client(token, fetcher = fetch) {
         throw new Error("Only a single unsold item with no repairs or expenses can be removed.");
       requests.push(setStatus(ids, inventory, key, "Removed"));
     } else {
-      const [tab, idColumn] = { sale: ["Sales", "sale_id"], repair: ["Repairs", "repair_id"], expense: ["Expenses", "expense_id"] }[type];
+      if (type === "transfer" || type === "personal") {
+        if (ledger.list.some((t) => t.txn_id.startsWith("void-") && t.source_id === key)) return "already saved";
+      } else {
+      const [tab, idColumn] = { sale: ["Sales", "sale_id"], repair: ["Repairs", "repair_id"], expense: ["Expenses", "expense_id"], loan: ["Loans", "entry_id"] }[type];
       const table = await rows(id, tab);
       if (table.list.some((r) => r.reverses_id === key)) return "already saved";
       const original = table.list.find((r) => r[idColumn] === key);
@@ -263,6 +268,7 @@ export function client(token, fetcher = fetch) {
       const opposite = Object.fromEntries(Object.entries(original).map(([k, v]) => [k, moneyColumns.includes(k) || k === "cost" ? -v : v]));
       requests.push(append(ids[tab], table.head, { ...opposite, [idColumn]: `void-${key}`, date, reverses_id: key }));
       if (type === "sale") requests.push(setStatus(ids, inventory, original.item_id, "In Stock"));
+      }
     }
     for (const t of ledger.list.filter((t) => t.source_id === key && t.type !== "reversal")) {
       requests.push(append(ids.Transactions, ledger.head, { txn_id: `void-${t.txn_id}`, date, account: t.account, signed_amount: -t.signed_amount, type: "reversal", source_id: key }));
@@ -273,7 +279,7 @@ export function client(token, fetcher = fetch) {
 
   async function load(id) {
     const tables = {};
-    for (const tab of ["Inventory", "Sales", "Transactions", "Lots", "Repairs", "Expenses"]) tables[tab] = (await rows(id, tab)).list;
+    for (const tab of ["Inventory", "Sales", "Transactions", "Lots", "Repairs", "Expenses", "Loans"]) tables[tab] = (await rows(id, tab)).list;
     const cents = (v) => Math.round(v * 100);
     const items = tables.Inventory.filter((i) => i.status !== "Removed");
     const sales = live(tables.Sales, "sale_id");
@@ -285,9 +291,18 @@ export function client(token, fetcher = fetch) {
     // Costs on unsold items stay in stock value until the item sells.
     const counted = costs.filter((c) => !c.item_id || sold.has(c.item_id));
     const balance = (account) => tables.Transactions.filter((t) => t.account === account).reduce((a, t) => a + cents(t.signed_amount), 0);
+    const loans = live(tables.Loans, "entry_id");
+    const owed = {};
+    for (const l of loans) owed[l.loan_id] = (owed[l.loan_id] ?? 0) + (l.kind === "borrow" ? 1 : -1) * cents(l.principal);
+    const voided = new Set(tables.Transactions.filter((t) => t.type === "reversal").map((t) => t.source_id));
+    const entries = tables.Transactions.filter((t) => ["transfer", "personal", "loan", "loan_payment"].includes(t.type)
+      && !voided.has(t.source_id) && !(t.type === "transfer" && t.signed_amount > 0));
     return {
-      items, sales, costs, lots: tables.Lots,
-      profit: sales.reduce((a, s) => a + cents(s.net_profit), 0) - counted.reduce((a, c) => a + cents(c.amount), 0),
+      items, sales, costs, lots: tables.Lots, owed, entries,
+      loans: loans.filter((l) => l.kind === "borrow"),
+      owedTotal: Object.values(owed).reduce((a, b) => a + b, 0),
+      profit: sales.reduce((a, s) => a + cents(s.net_profit), 0) - counted.reduce((a, c) => a + cents(c.amount), 0)
+        - loans.reduce((a, l) => a + cents(l.interest || 0), 0),
       bank: balance("bank"), cash: balance("cash"),
       hasOpening: tables.Transactions.some((t) => t.type === "opening"),
     };
@@ -377,5 +392,60 @@ export function client(token, fetcher = fetch) {
     return res.blob();
   }
 
-  return { itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, addItem, sell, setOpening, load };
+  async function post(id, entries, [tab, key, value]) {
+    const ids = await sheetIds(id);
+    const requests = [];
+    for (const [name, record] of entries) requests.push(append(ids[name], (await rows(id, name)).head, record));
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    if (!(await rows(id, tab)).list.some((r) => r[key] === value)) throw new Error("Could not confirm the save. Press Save again.");
+    return "saved";
+  }
+  const positive = (cents) => { if (!(cents > 0)) throw new Error("Enter an amount above zero."); };
+
+  async function transfer(id, t) {
+    await assertTest(id);
+    if ((await rows(id, "Transactions")).list.some((x) => x.txn_id === `${t.id}-out`)) return "already saved";
+    positive(t.cents);
+    const date = dateSerial(t.date), entry = (suffix, account, sign) => ["Transactions",
+      { txn_id: `${t.id}-${suffix}`, date, account, signed_amount: (sign * t.cents) / 100, type: "transfer", source_id: t.id }];
+    return post(id, [entry("out", t.from, -1), entry("in", t.from === "bank" ? "cash" : "bank", 1)], ["Transactions", "txn_id", `${t.id}-in`]);
+  }
+
+  async function personal(id, p) {
+    await assertTest(id);
+    if ((await rows(id, "Transactions")).list.some((x) => x.txn_id === `txn-${p.id}`)) return "already saved";
+    positive(p.cents);
+    return post(id, [["Transactions", { txn_id: `txn-${p.id}`, date: dateSerial(p.date), account: p.account,
+      signed_amount: (p.direction === "in" ? p.cents : -p.cents) / 100, type: "personal", source_id: p.id }]], ["Transactions", "txn_id", `txn-${p.id}`]);
+  }
+
+  async function loan(id, l) {
+    await assertTest(id);
+    const loans = await rows(id, "Loans");
+    if (loans.list.some((x) => x.entry_id === l.id)) return "already saved";
+    positive(l.principal);
+    const borrow = l.kind === "borrow";
+    const owed = (await load(id)).owed[l.loanId] ?? 0;
+    if (!borrow && l.principal > owed) throw new Error(`Only $${(owed / 100).toFixed(2)} is still owed on this loan.`);
+    const date = dateSerial(l.date);
+    return post(id, [
+      ["Loans", { entry_id: l.id, loan_id: l.loanId, date, lender: l.lender, kind: l.kind, principal: l.principal / 100, interest: l.interest / 100, account: l.account }],
+      ["Transactions", { txn_id: `txn-${l.id}`, date, account: l.account, signed_amount: (borrow ? l.principal : -(l.principal + l.interest)) / 100,
+        type: borrow ? "loan" : "loan_payment", source_id: l.id }],
+    ], ["Loans", "entry_id", l.id]);
+  }
+
+  // Records the balance you say is real. The difference is saved as a visible correction.
+  async function reconcile(id, r) {
+    await assertTest(id);
+    if ((await rows(id, "Reconciliations")).list.some((x) => x.rec_id === r.id)) return "already saved";
+    const ledger = await rows(id, "Transactions");
+    const calculated = ledger.list.filter((t) => t.account === r.account).reduce((a, t) => a + Math.round(t.signed_amount * 100), 0);
+    const difference = r.actual - calculated, date = dateSerial(r.date);
+    const entries = [["Reconciliations", { rec_id: r.id, date, account: r.account, actual_balance: r.actual / 100, calculated_balance: calculated / 100, difference: difference / 100 }]];
+    if (difference) entries.push(["Transactions", { txn_id: `txn-${r.id}`, date, account: r.account, signed_amount: difference / 100, type: "adjustment", source_id: r.id }]);
+    return post(id, entries, ["Reconciliations", "rec_id", r.id]);
+  }
+
+  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, addItem, sell, setOpening, load };
 }

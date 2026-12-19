@@ -6,7 +6,7 @@ import { client, TABS } from "../docs/logic.js";
 function fake(environment = "TEST") {
   const data: Record<string, unknown[][]> = {
     Inventory: [TABS.Inventory], Transactions: [TABS.Transactions],
-    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], LaptopDetails: [TABS.LaptopDetails], CarDetails: [TABS.CarDetails], History: [TABS.History], Photos: [TABS.Photos], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
+    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], LaptopDetails: [TABS.LaptopDetails], CarDetails: [TABS.CarDetails], History: [TABS.History], Loans: [TABS.Loans], Reconciliations: [TABS.Reconciliations], Photos: [TABS.Photos], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
   };
   const names = Object.keys(data);
   const state = { data, writes: 0, loseReply: false };
@@ -129,4 +129,23 @@ test("photos are recorded once and removal keeps the row", async () => {
   await api.removePhoto("s", "p1");
   assert.equal((await api.itemPage("s", "a1")).photos.length, 0);
   assert.equal(state.data.Photos!.length, 2);
+});
+
+test("transfers, loans, personal money and checks move balances but not sales profit", async () => {
+  const { api } = fake();
+  await api.personal("s", { id: "p1", direction: "in", account: "bank", cents: 100000, date: "2026-12-01" });
+  await api.transfer("s", { id: "t1", from: "bank", cents: 20000, date: "2026-12-02" });
+  assert.equal(await api.transfer("s", { id: "t1", from: "bank", cents: 20000, date: "2026-12-02" }), "already saved");
+  await api.loan("s", { id: "l1", loanId: "L", lender: "Sam", kind: "borrow", principal: 50000, interest: 0, account: "bank", date: "2026-12-03" });
+  await api.loan("s", { id: "l2", loanId: "L", lender: "Sam", kind: "repay", principal: 20000, interest: 1000, account: "bank", date: "2026-12-04" });
+  await assert.rejects(api.loan("s", { id: "l3", loanId: "L", lender: "Sam", kind: "repay", principal: 40000, interest: 0, account: "bank", date: "2026-12-05" }), /still owed/);
+  let data = await api.load("s");
+  assert.deepEqual([data.bank, data.cash, data.owedTotal, data.profit], [109000, 20000, 30000, -1000]);
+  await api.reconcile("s", { id: "c1", account: "cash", actual: 19000, date: "2026-12-06" });
+  assert.equal((await api.load("s")).cash, 19000);
+  await api.undo("s", "transfer", "t1", "2026-12-07");
+  assert.equal(await api.undo("s", "transfer", "t1", "2026-12-07"), "already saved");
+  await api.undo("s", "loan", "l2", "2026-12-07");
+  data = await api.load("s");
+  assert.deepEqual([data.bank, data.cash, data.owedTotal, data.profit], [150000, -1000, 50000, 0]);
 });

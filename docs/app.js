@@ -12,7 +12,7 @@ const el = (tag, ...children) => { const e = document.createElement(tag); e.appe
 const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
 
 function show(view) {
-  for (const id of ["stock", "add", "bulk", "costs", "item"]) $(id).hidden = id !== view;
+  for (const id of ["stock", "add", "bulk", "costs", "money", "item"]) $(id).hidden = id !== view;
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
 }
 document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
@@ -143,9 +143,17 @@ $("search").oninput = $("filter").onchange = render;
 async function refresh() {
   data = await api.load(sheetId);
   const stock = data.items.filter((i) => i.status === "In Stock");
+  const stockCost = stock.reduce((a, i) => a + Number(i.cost), 0) + data.costs.filter((c) => stock.some((i) => i.item_id === c.item_id)).reduce((a, c) => a + Number(c.amount), 0);
+  $("loanSel").replaceChildren(new Option("New loan", ""), ...data.loans.filter((l) => data.owed[l.loan_id] > 0)
+    .map((l) => new Option(`${l.lender}, ${money(data.owed[l.loan_id] / 100)} owed`, l.loan_id)));
+  $("moneyList").replaceChildren(...[...data.entries].reverse().map((t) => {
+    const kind = { transfer: "transfer", personal: "personal", loan: "loan", loan_payment: "loan" }[t.type];
+    return el("li", el("div", `${t.type.replace("_", " ")} ${money(Math.abs(t.signed_amount))}`, el("small", `${t.account}, ${day(t.date)}`)),
+      button("Undo", () => undo(kind, t.source_id, "Undo this entry?")));
+  }));
   $("stats").replaceChildren(...[
     ["Bank", money(data.bank / 100)], ["Cash", money(data.cash / 100)], ["Net profit", money(data.profit / 100)],
-    ["Stock at cost", money(stock.reduce((a, i) => a + Number(i.cost), 0) + data.costs.filter((c) => stock.some((i) => i.item_id === c.item_id)).reduce((a, c) => a + Number(c.amount), 0))], ["In stock", stock.length], ["Sold", data.sales.length],
+    ["Stock at cost", money(stockCost)], ["Net worth (with personal money)", money((data.bank + data.cash - data.owedTotal) / 100 + stockCost)], ["Owed on loans", money(data.owedTotal / 100)], ["In stock", stock.length], ["Sold", data.sales.length],
   ].map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
   $("opening").hidden = data.hasOpening;
   render();
@@ -172,6 +180,28 @@ $("cost").onsubmit = (event) => submit(event, async (d) => {
   await api.addCost(sheetId, { ...d, id: costId, cents: cents(d.amount) });
   costId = crypto.randomUUID();
   event.target.reset();
+});
+const ids = {};
+const once = (name) => (ids[name] ??= crypto.randomUUID());
+const done = (name, event) => { delete ids[name]; event.target.reset(); };
+$("transfer").onsubmit = (event) => submit(event, async (d) => {
+  await api.transfer(sheetId, { id: once("transfer"), from: d.from, cents: cents(d.amount), date: d.date }); done("transfer", event);
+});
+$("personal").onsubmit = (event) => submit(event, async (d) => {
+  await api.personal(sheetId, { id: once("personal"), direction: d.direction, account: d.account, cents: cents(d.amount), date: d.date }); done("personal", event);
+});
+$("loan").onsubmit = (event) => submit(event, async (d) => {
+  const borrow = d.loanId === "";
+  if (borrow && !d.lender.trim()) throw new Error("Enter who you are borrowing from.");
+  const lender = borrow ? d.lender.trim() : data.loans.find((l) => l.loan_id === d.loanId).lender;
+  await api.loan(sheetId, { id: once("loan"), loanId: borrow ? once("loanId") : d.loanId, lender, kind: borrow ? "borrow" : "repay",
+    principal: cents(d.amount), interest: cents(d.interest), account: d.account, date: d.date });
+  delete ids.loanId; done("loan", event);
+});
+$("check").onsubmit = (event) => submit(event, async (d) => {
+  const actual = cents(d.actual), calculated = data[d.account];
+  if (!confirm(`Your records say ${money(calculated / 100)}. You entered ${money(actual / 100)}. Save a correction of ${money((actual - calculated) / 100)}?`)) throw new Error("Nothing was saved.");
+  await api.reconcile(sheetId, { id: once("check"), account: d.account, actual, date: today() }); done("check", event);
 });
 $("cancel").onclick = () => ($("sell").hidden = true);
 $("sell").onsubmit = (event) => submit(event, async (d) => {

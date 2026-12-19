@@ -27,7 +27,7 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}li button{width:auto;paddin
 <button id="connect">Connect</button>
 <div id="app" hidden>
 <div id="stats"></div>
-<nav><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button></nav>
+<nav><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button><button data-view="money" aria-pressed="false">Money</button></nav>
 <section id="add" hidden>
 <form id="form" hidden>
 <label>Category<select name="category"><option>Laptop</option><option>Car</option><option>Phone</option><option>Other</option></select></label>
@@ -64,6 +64,26 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}li button{width:auto;paddin
 <button>Save cost</button>
 </form>
 <ul id="costList"></ul>
+</section>
+<section id="money" hidden>
+<form id="transfer"><h2>Move money between accounts</h2>
+<label>From<select name="from"><option value="bank">Bank to cash</option><option value="cash">Cash to bank</option></select></label>
+<label>Amount<input name="amount" inputmode="decimal" required></label><label>Date<input name="date" type="date" required></label><button>Save transfer</button></form>
+<form id="loan"><h2>Borrowing and repayments</h2>
+<label>Loan<select name="loanId" id="loanSel"></select></label>
+<label>Lender (for a new loan)<input name="lender"></label>
+<label>Amount (principal)<input name="amount" inputmode="decimal" required></label>
+<label>Interest paid with this repayment<input name="interest" inputmode="decimal" placeholder="0"></label>
+<label>Account<select name="account"><option value="bank">Bank</option><option value="cash">Cash</option></select></label>
+<label>Date<input name="date" type="date" required></label><button>Save</button></form>
+<form id="personal"><h2>Personal money in or out</h2>
+<label>Direction<select name="direction"><option value="in">I put my own money in</option><option value="out">I took money out for personal use</option></select></label>
+<label>Account<select name="account"><option value="bank">Bank</option><option value="cash">Cash</option></select></label>
+<label>Amount<input name="amount" inputmode="decimal" required></label><label>Date<input name="date" type="date" required></label><button>Save</button></form>
+<form id="check"><h2>Check a balance</h2><p>Enter what your bank app or wallet really shows. Any difference is saved as a correction.</p>
+<label>Account<select name="account"><option value="bank">Bank</option><option value="cash">Cash</option></select></label>
+<label>Real balance<input name="actual" inputmode="decimal" required></label><button>Record</button></form>
+<h2>Recent entries</h2><ul id="moneyList"></ul>
 </section>
 <section id="item" hidden>
 <button type="button" id="back">Back to inventory</button>
