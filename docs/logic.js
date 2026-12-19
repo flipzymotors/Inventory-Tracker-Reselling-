@@ -1,6 +1,6 @@
 export const TITLE = "Inventory TEST (app)";
 export const TABS = {
-  Inventory: ["item_id", "category", "title", "status", "source", "acquired_date", "cost", "notes", "created_at", "lot_id", "list_price", "original_list_price", "listed_date", "version"],
+  Inventory: ["item_id", "category", "title", "status", "source", "acquired_date", "cost", "notes", "created_at", "lot_id", "list_price", "original_list_price", "listed_date", "version", "parent_item_id"],
   Transactions: ["txn_id", "date", "account", "signed_amount", "type", "source_id"],
   Settings: ["key", "value"],
   LaptopDetails: ["item_id", "brand", "model", "cpu", "ram", "storage", "gpu", "screen", "serial", "battery_health", "condition", "cosmetic", "accessories"],
@@ -276,6 +276,50 @@ export function client(token, fetcher = fetch) {
     return "saved";
   }
 
+  // Moves a donor laptop's whole cost basis onto its parts. Anything scrapped is written off as a loss.
+  async function partOut(id, p) {
+    await assertTest(id);
+    const history = await rows(id, "History");
+    if (history.list.some((h) => h.event_id === p.id)) return "already saved";
+    const inventory = await rows(id, "Inventory");
+    const donor = inventory.list.find((r) => r.item_id === p.itemId);
+    if (donor?.status !== "In Stock") throw new Error("Only an item that is in stock can be parted out.");
+    const data = await load(id);
+    const total = Math.round(donor.cost * 100) + data.costs.filter((c) => c.item_id === p.itemId).reduce((a, c) => a + Math.round(c.amount * 100), 0);
+    if (p.writeOff < 0 || p.writeOff > total) throw new Error(`The write-off must be between $0 and $${(total / 100).toFixed(2)}.`);
+    const items = parseLines(p.lines);
+    const costs = allocate(total - p.writeOff, items, p.method);
+    const ids = await sheetIds(id), expenses = await rows(id, "Expenses"), date = dateSerial(p.date);
+    const requests = items.map((part, n) => append(ids.Inventory, inventory.head, { item_id: `${p.id}-p${n + 1}`, category: "Part", title: part.title,
+      status: "In Stock", source: "salvage", acquired_date: date, cost: costs[n] / 100, notes: "", created_at: new Date().toISOString(), parent_item_id: p.itemId }));
+    requests.push(setStatus(ids, inventory, p.itemId, "Parted out"),
+      append(ids.History, history.head, { event_id: p.id, timestamp: new Date().toISOString(), item_id: p.itemId, action: "Parted out", after: `${items.length} parts` }));
+    if (p.writeOff) requests.push(append(ids.Expenses, expenses.head, { expense_id: `${p.id}-wo`, item_id: "", date, category: "Write-off",
+      description: `Scrapped from ${donor.title}`, amount: p.writeOff / 100 }));
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    if (!(await rows(id, "History")).list.some((h) => h.event_id === p.id)) throw new Error("Could not confirm the save. Press Save again.");
+    return "saved";
+  }
+
+  // A part's cost moves onto the item it goes into, as a repair cost with no cash movement.
+  async function install(id, v) {
+    await assertTest(id);
+    const repairs = await rows(id, "Repairs");
+    if (repairs.list.some((r) => r.repair_id === v.id)) return "already saved";
+    const inventory = await rows(id, "Inventory");
+    const part = inventory.list.find((r) => r.item_id === v.partId);
+    const target = inventory.list.find((r) => r.item_id === v.targetId);
+    if (part?.status !== "In Stock" || part.category !== "Part") throw new Error("That part is not in stock.");
+    if (!target || !["In Stock", "Reserved"].includes(target.status)) throw new Error("Choose an item that is in stock.");
+    const ids = await sheetIds(id);
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests: [
+      append(ids.Repairs, repairs.head, { repair_id: v.id, item_id: v.targetId, date: dateSerial(v.date), description: `Installed ${part.title} [${part.item_id}]`, cost: part.cost }),
+      setStatus(ids, inventory, v.partId, "Installed"),
+    ] });
+    if (!(await rows(id, "Repairs")).list.some((r) => r.repair_id === v.id)) throw new Error("Could not confirm the save. Press Save again.");
+    return "saved";
+  }
+
   async function setOpening(id, bank, cash, today) {
     await assertTest(id);
     const ledger = await rows(id, "Transactions");
@@ -316,6 +360,7 @@ export function client(token, fetcher = fetch) {
     const ids = await sheetIds(id);
     const ledger = await rows(id, "Transactions");
     const date = dateSerial(today);
+    const inventoryHistory = await rows(id, "History");
     const requests = [];
     if (type === "item") {
       const item = inventory.list.find((r) => r.item_id === key);
@@ -324,6 +369,22 @@ export function client(token, fetcher = fetch) {
       if (item?.status !== "In Stock" || item.lot_id || data.costs.some((c) => c.item_id === key))
         throw new Error("Only a single unsold item with no repairs or expenses can be removed.");
       requests.push(setStatus(ids, inventory, key, "Removed"));
+    } else if (type === "salvage") {
+      const donor = inventory.list.find((r) => r.item_id === (inventoryHistory.list.find((h) => h.event_id === key)?.item_id));
+      if (donor?.status !== "Parted out") return "already saved";
+      const parts = inventory.list.filter((r) => r.parent_item_id === donor.item_id && r.source === "salvage" && r.status !== "Removed");
+      if (parts.some((r) => r.status !== "In Stock")) throw new Error("Some parts were already sold or installed, so this cannot be undone.");
+      requests.push(setStatus(ids, inventory, donor.item_id, "In Stock"), ...parts.map((r) => setStatus(ids, inventory, r.item_id, "Removed")));
+      const expenses = await rows(id, "Expenses");
+      const scrapped = live(expenses.list, "expense_id").find((e) => e.expense_id === `${key}-wo`);
+      if (scrapped) requests.push(append(ids.Expenses, expenses.head, { ...scrapped, expense_id: `void-${scrapped.expense_id}`, amount: -scrapped.amount, reverses_id: scrapped.expense_id, date }));
+    } else if (type === "install") {
+      const repairs = await rows(id, "Repairs");
+      const original = repairs.list.find((r) => r.repair_id === key);
+      if (!original) throw new Error("That entry was not found.");
+      if (repairs.list.some((r) => r.reverses_id === key)) return "already saved";
+      const partId = /\[(.+)\]$/.exec(original.description)[1];
+      requests.push(append(ids.Repairs, repairs.head, { ...original, repair_id: `void-${key}`, cost: -original.cost, reverses_id: key, date }), setStatus(ids, inventory, partId, "In Stock"));
     } else {
       if (type === "transfer" || type === "personal") {
         if (ledger.list.some((t) => t.txn_id.startsWith("void-") && t.source_id === key)) return "already saved";
@@ -535,5 +596,5 @@ export function client(token, fetcher = fetch) {
     return post(id, entries, ["Reconciliations", "rec_id", r.id]);
   }
 
-  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, deposit, refund, addItem, sell, setOpening, load };
+  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, deposit, refund, partOut, install, addItem, sell, setOpening, load };
 }

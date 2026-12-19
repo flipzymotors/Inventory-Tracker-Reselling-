@@ -30,7 +30,7 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}li button{width:auto;paddin
 <nav><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button><button data-view="money" aria-pressed="false">Money</button></nav>
 <section id="add" hidden>
 <form id="form" hidden>
-<label>Category<select name="category"><option>Laptop</option><option>Car</option><option>Phone</option><option>Other</option></select></label>
+<label>Category<select name="category"><option>Laptop</option><option>Car</option><option>Phone</option><option>Part</option><option>Other</option></select></label>
 <label>Item<input name="title" required></label>
 <label>Cost<input name="cost" inputmode="decimal" required></label>
 <label>Date bought<input name="date" type="date" required></label>
@@ -120,6 +120,16 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}li button{width:auto;paddin
 <label>Item comes back to you<select name="returned"><option value="yes">Yes, back in stock</option><option value="no">No</option></select></label>
 <label>Date<input name="date" type="date" required></label>
 <button>Save refund</button><button type="button" id="cancelRefund">Cancel</button></form>
+<form id="partout" hidden><h2 id="partoutTitle"></h2>
+<label>Parts, one per line. For a typed cost or weight, add | and a number.<textarea name="lines" rows="5" required placeholder="8GB RAM | 1"></textarea></label>
+<label>Split the cost<select name="method"><option value="equal">Equally</option><option value="weighted">By weight</option><option value="manual">I type each cost</option></select></label>
+<label>Scrapped value to write off as a loss<input name="writeOff" inputmode="decimal" placeholder="0"></label>
+<label>Date<input name="date" type="date" required></label>
+<button>Save parts</button><button type="button" id="cancelPartout">Cancel</button></form>
+<form id="install" hidden><h2 id="installTitle"></h2>
+<label>Install into<select name="targetId" id="installTo"></select></label>
+<label>Date<input name="date" type="date" required></label>
+<button>Install</button><button type="button" id="cancelInstall">Cancel</button></form>
 <form id="opening" hidden>
 <h2>Starting balances (enter once)</h2>
 <label>Bank<input name="bank" inputmode="decimal" required></label>

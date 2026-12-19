@@ -182,3 +182,34 @@ test("a full refund with a return restores stock and allows a resale", async () 
   await api.deposit("s", { id: "d9", action: "received", itemId: "a1", cents: 100, account: "bank", date: "2026-12-16" }).catch(() => {});
   assert.equal((await api.load("s")).heldTotal, 0);
 });
+
+test("parting out moves the donor's whole cost onto its parts and can be undone", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  await api.addCost("s", { id: "r1", kind: "repair", itemId: "a1", cents: 4000, date: "2026-12-11", paidFrom: "cash", description: "Fan" });
+  const parts = { id: "po1", itemId: "a1", lines: "RAM | 1\nSSD | 3", method: "weighted", writeOff: 5050, date: "2026-12-12" };
+  await api.partOut("s", parts);
+  assert.equal(await api.partOut("s", parts), "already saved");
+  let data = await api.load("s");
+  assert.deepEqual(data.items.map((i: any) => [i.status, i.cost]), [["Parted out", 250.5], ["In Stock", 60], ["In Stock", 180]]);
+  assert.equal(data.profit, -5050);
+  await api.undo("s", "salvage", "po1", "2026-12-13");
+  assert.equal(await api.undo("s", "salvage", "po1", "2026-12-13"), "already saved");
+  data = await api.load("s");
+  assert.deepEqual([data.items.map((i: any) => i.status), data.profit], [["In Stock"], 0]);
+});
+
+test("a part can be sold or installed, and an installed part lowers that item's profit", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  await api.addItem("s", { ...item, id: "b1", title: "Other", cents: 10000 });
+  await api.partOut("s", { id: "po2", itemId: "a1", lines: "RAM\nSSD", method: "equal", writeOff: 0, date: "2026-12-12" });
+  await api.sell("s", { id: "ps", itemId: "po2-p1", etransfer: 10000, cash: 0, fees: 0, shipping: 0, costsFrom: "bank", date: "2026-12-14", platform: "", depositApplied: false, tradeIn: null });
+  await api.install("s", { id: "i1", partId: "po2-p2", targetId: "b1", date: "2026-12-14" });
+  let data = await api.load("s");
+  assert.deepEqual([data.items.find((i: any) => i.item_id === "po2-p2").status, data.costs.find((c: any) => c.item_id === "b1").amount, data.profit], ["Installed", 125.25, -2525]);
+  await assert.rejects(api.undo("s", "salvage", "po2", "2026-12-15"), /already sold or installed/);
+  await api.undo("s", "install", "i1", "2026-12-15");
+  data = await api.load("s");
+  assert.deepEqual([data.items.find((i: any) => i.item_id === "po2-p2").status, data.costs.length], ["In Stock", 0]);
+});

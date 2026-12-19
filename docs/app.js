@@ -6,7 +6,7 @@ let api, sheetId, itemId = crypto.randomUUID();
 $("clientId").value = localStorage.getItem("clientId") ?? "";
 $("setup").hidden = !!$("clientId").value;
 
-let selling, saleId, refunding, depositing, data, lotId = crypto.randomUUID(), costId = crypto.randomUUID();
+let selling, partingOut, installing, saleId, refunding, depositing, data, lotId = crypto.randomUUID(), costId = crypto.randomUUID();
 const cents = (text) => parseMoney(text || "0");
 const el = (tag, ...children) => { const e = document.createElement(tag); e.append(...children); return e; };
 const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
@@ -30,6 +30,15 @@ function render() {
     li.append(button("Open", () => open(i.item_id).catch((e) => say(e.message))));
     if (sale) li.append(button("Refund", () => openRefund(sale, i)), button("Undo sale", () => undo("sale", sale.sale_id, `Undo the sale of ${i.title}?`)));
     else {
+      if (["Parted out", "Installed"].includes(i.status)) {
+        const parted = i.status === "Parted out";
+        const key = parted ? data.items.find((c) => c.parent_item_id === i.item_id)?.item_id.replace(/-p\d+$/, "")
+          : data.costs.find((c) => c.kind === "repair" && c.description.endsWith(`[${i.item_id}]`))?.id;
+        if (key) li.append(button("Undo", () => undo(parted ? "salvage" : "install", key, "Undo this?")));
+        return li;
+      }
+      if (i.status === "In Stock" && i.category === "Part") li.append(button("Install", () => openInstall(i)));
+      if (i.status === "In Stock" && i.category !== "Part") li.append(button("Part out", () => openPartOut(i)));
       const held = data.deposits.find((d) => d.item_id === i.item_id);
       if (i.status === "In Stock") li.append(button("Deposit", () => openDeposit(i)));
       if (held) li.append(button("Refund deposit", () => closeDeposit(i, held, "refunded", `Give back the ${money(held.amount)} deposit?`)),
@@ -245,6 +254,33 @@ $("refund").onsubmit = (event) => submit(event, async (d) => {
 });
 $("cancelDeposit").onclick = () => ($("deposit").hidden = true);
 $("cancelRefund").onclick = () => ($("refund").hidden = true);
+function openPartOut(i) {
+  partingOut = i;
+  $("partout").reset();
+  $("partoutTitle").textContent = `Part out ${i.title}`;
+  $("partout").hidden = false;
+  $("partout").scrollIntoView();
+}
+function openInstall(i) {
+  installing = i;
+  $("install").reset();
+  $("installTitle").textContent = `Install ${i.title}`;
+  $("installTo").replaceChildren(...data.items.filter((x) => ["In Stock", "Reserved"].includes(x.status) && x.category !== "Part").map((x) => new Option(x.title, x.item_id)));
+  $("install").hidden = false;
+  $("install").scrollIntoView();
+}
+$("partout").onsubmit = (event) => submit(event, async (d) => {
+  await api.partOut(sheetId, { id: once("partout"), itemId: partingOut.item_id, lines: d.lines, method: d.method, writeOff: cents(d.writeOff), date: d.date });
+  done("partout", event);
+  $("partout").hidden = true;
+});
+$("install").onsubmit = (event) => submit(event, async (d) => {
+  await api.install(sheetId, { id: once("install"), partId: installing.item_id, targetId: d.targetId, date: d.date });
+  done("install", event);
+  $("install").hidden = true;
+});
+$("cancelPartout").onclick = () => ($("partout").hidden = true);
+$("cancelInstall").onclick = () => ($("install").hidden = true);
 $("cancel").onclick = () => ($("sell").hidden = true);
 $("sell").onsubmit = (event) => submit(event, async (d) => {
   const tradeIn = d.tradeTitle.trim() ? { title: d.tradeTitle.trim(), category: d.tradeCategory, cents: cents(d.tradeValue) } : null;
