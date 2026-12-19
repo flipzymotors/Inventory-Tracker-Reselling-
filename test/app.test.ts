@@ -6,7 +6,7 @@ import { client, TABS } from "../docs/logic.js";
 function fake(environment = "TEST") {
   const data: Record<string, unknown[][]> = {
     Inventory: [TABS.Inventory], Transactions: [TABS.Transactions],
-    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], LaptopDetails: [TABS.LaptopDetails], CarDetails: [TABS.CarDetails], History: [TABS.History], Loans: [TABS.Loans], Reconciliations: [TABS.Reconciliations], Photos: [TABS.Photos], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
+    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], LaptopDetails: [TABS.LaptopDetails], CarDetails: [TABS.CarDetails], History: [TABS.History], Loans: [TABS.Loans], Deposits: [TABS.Deposits], Refunds: [TABS.Refunds], Reconciliations: [TABS.Reconciliations], Photos: [TABS.Photos], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
   };
   const names = Object.keys(data);
   const state = { data, writes: 0, loseReply: false };
@@ -52,7 +52,7 @@ test("refuses to write to a sheet that is not TEST", async () => {
   assert.equal(state.writes, 0);
 });
 
-const sale = { itemId: "a1", etransfer: 30000, cash: 5000, fees: 1000, shipping: 0, costsFrom: "cash", date: "2026-12-14", platform: "" };
+const sale = { id: "sale1", itemId: "a1", etransfer: 30000, cash: 5000, fees: 1000, shipping: 0, costsFrom: "cash", date: "2026-12-14", platform: "" };
 
 test("a split sale updates profit and balances, and cannot be saved twice", async () => {
   const { state, api } = fake();
@@ -103,7 +103,7 @@ test("repairs lower profit, and undo restores stock and balances", async () => {
   let data = await api.load("s");
   assert.deepEqual([data.profit, data.bank, data.cash, data.items[0]!.status], [0, 0, -29050, "In Stock"]);
   await assert.rejects(api.undo("s", "item", "a1", "2026-12-14"), /no repairs/);
-  await api.sell("s", sale);
+  await api.sell("s", { ...sale, id: "sale2" });
   assert.equal((await api.load("s")).sales.length, 1);
   await api.undo("s", "repair", "r1", "2026-12-14");
   data = await api.load("s");
@@ -148,4 +148,37 @@ test("transfers, loans, personal money and checks move balances but not sales pr
   await api.undo("s", "loan", "l2", "2026-12-07");
   data = await api.load("s");
   assert.deepEqual([data.bank, data.cash, data.owedTotal, data.profit], [150000, -1000, 50000, 0]);
+});
+
+test("a deposit holds the item, then applies to a sale with a trade-in", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  await api.deposit("s", { id: "d1", action: "received", itemId: "a1", cents: 5000, account: "bank", buyer: "Sam", date: "2026-12-10" });
+  let data = await api.load("s");
+  assert.deepEqual([data.items[0]!.status, data.heldTotal, data.bank], ["Reserved", 5000, 5000]);
+  const base = { id: "sx", itemId: "a1", etransfer: 20000, cash: 0, fees: 0, shipping: 0, costsFrom: "bank", date: "2026-12-14", platform: "", tradeIn: { title: "Old phone", category: "Phone", cents: 10000 } };
+  await assert.rejects(api.sell("s", { ...base, depositApplied: false }), /deposit on hold/);
+  await api.sell("s", { ...base, depositApplied: true });
+  data = await api.load("s");
+  assert.deepEqual([data.profit, data.bank, data.heldTotal, data.items.length, data.items[1]!.cost], [9950, 25000, 0, 2, 100]);
+  await assert.rejects(api.refund("s", { id: "r0", saleId: "sx", cents: 30000, account: "bank", returned: false, date: "2026-12-15" }), /At most/);
+  await api.undo("s", "sale", "sx", "2026-12-15");
+  data = await api.load("s");
+  assert.deepEqual([data.profit, data.bank, data.heldTotal, data.items.map((i: any) => i.status)], [0, 5000, 5000, ["Reserved"]]);
+});
+
+test("a full refund with a return restores stock and allows a resale", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  const base = { itemId: "a1", cash: 0, fees: 0, shipping: 0, costsFrom: "bank", date: "2026-12-14", platform: "", depositApplied: false, tradeIn: null };
+  await api.sell("s", { ...base, id: "s1", etransfer: 40000 });
+  const refund = { id: "r1", saleId: "s1", cents: 40000, account: "bank", returned: true, date: "2026-12-15" };
+  await api.refund("s", refund);
+  assert.equal(await api.refund("s", refund), "already saved");
+  let data = await api.load("s");
+  assert.deepEqual([data.profit, data.bank, data.items[0]!.status], [0, 0, "In Stock"]);
+  await api.sell("s", { ...base, id: "s2", etransfer: 30000 });
+  assert.equal((await api.load("s")).profit, 4950);
+  await api.deposit("s", { id: "d9", action: "received", itemId: "a1", cents: 100, account: "bank", date: "2026-12-16" }).catch(() => {});
+  assert.equal((await api.load("s")).heldTotal, 0);
 });

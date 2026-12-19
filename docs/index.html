@@ -98,6 +98,10 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}li button{width:auto;paddin
 <h2 id="sellTitle"></h2>
 <label>Paid by e-transfer<input name="etransfer" inputmode="decimal" placeholder="0"></label>
 <label>Paid in cash<input name="cash" inputmode="decimal" placeholder="0"></label>
+<label id="applyBox"><input type="checkbox" id="applyDeposit" name="applyDeposit" style="width:auto;min-height:0"> Apply the deposit to this sale</label>
+<label>Trade-in item (if any)<input name="tradeTitle"></label>
+<label>Trade-in value<input name="tradeValue" inputmode="decimal" placeholder="0"></label>
+<label>Trade-in category<select name="tradeCategory"><option>Laptop</option><option>Phone</option><option>Other</option></select></label>
 <label>Date sold<input name="date" type="date" required></label>
 <label>Selling fees<input name="fees" inputmode="decimal" placeholder="0"></label>
 <label>Shipping<input name="shipping" inputmode="decimal" placeholder="0"></label>
@@ -105,6 +109,17 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}li button{width:auto;paddin
 <label>Where you sold it<input name="platform"></label>
 <button>Save sale</button><button type="button" id="cancel">Cancel</button>
 </form>
+<form id="deposit" hidden><h2 id="depositTitle"></h2>
+<label>Deposit amount<input name="amount" inputmode="decimal" required></label>
+<label>Received in<select name="account"><option value="bank">Bank</option><option value="cash">Cash</option></select></label>
+<label>Buyer<input name="buyer"></label><label>Date<input name="date" type="date" required></label>
+<button>Save deposit</button><button type="button" id="cancelDeposit">Cancel</button></form>
+<form id="refund" hidden><h2 id="refundTitle"></h2>
+<label>Amount refunded<input name="amount" inputmode="decimal" required></label>
+<label>Paid back from<select name="account"><option value="bank">Bank</option><option value="cash">Cash</option></select></label>
+<label>Item comes back to you<select name="returned"><option value="yes">Yes, back in stock</option><option value="no">No</option></select></label>
+<label>Date<input name="date" type="date" required></label>
+<button>Save refund</button><button type="button" id="cancelRefund">Cancel</button></form>
 <form id="opening" hidden>
 <h2>Starting balances (enter once)</h2>
 <label>Bank<input name="bank" inputmode="decimal" required></label>
@@ -113,7 +128,7 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}li button{width:auto;paddin
 </form>
 
 <input id="search" type="search" placeholder="Search items or supplier" aria-label="Search">
-<label>Show<select id="filter"><option value="">Everything</option><option>In Stock</option><option>Sold</option></select></label>
+<label>Show<select id="filter"><option value="">Everything</option><option>In Stock</option><option>Reserved</option><option>Sold</option></select></label>
 <ul id="list"></ul>
 <h2>Bulk purchases</h2><ul id="lots"></ul>
 </section>

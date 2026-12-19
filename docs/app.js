@@ -6,7 +6,7 @@ let api, sheetId, itemId = crypto.randomUUID();
 $("clientId").value = localStorage.getItem("clientId") ?? "";
 $("setup").hidden = !!$("clientId").value;
 
-let selling, data, lotId = crypto.randomUUID(), costId = crypto.randomUUID();
+let selling, saleId, refunding, depositing, data, lotId = crypto.randomUUID(), costId = crypto.randomUUID();
 const cents = (text) => parseMoney(text || "0");
 const el = (tag, ...children) => { const e = document.createElement(tag); e.append(...children); return e; };
 const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
@@ -23,16 +23,23 @@ function render() {
   const shown = data.items.filter((i) => (!status || i.status === status) && `${i.title} ${supplier(i)}`.toLowerCase().includes(query));
   const extras = (i) => data.costs.filter((c) => c.item_id === i.item_id).reduce((a, c) => a + Number(c.amount), 0);
   $("list").replaceChildren(...shown.reverse().map((i) => {
-    const sale = data.sales.find((s) => s.item_id === i.item_id);
+    const sale = i.status === "Sold" ? data.sales.findLast((s) => s.item_id === i.item_id) : undefined;
     let detail = `Cost ${money(Number(i.cost) + extras(i))}`;
     if (sale) detail += `. Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit - extras(i))}`;
     const li = el("li", el("div", i.title, el("small", supplier(i) ? `${detail}. From ${supplier(i)}` : detail)));
     li.append(button("Open", () => open(i.item_id).catch((e) => say(e.message))));
-    if (sale) li.append(button("Undo sale", () => undo("sale", sale.sale_id, `Undo the sale of ${i.title}?`)));
+    if (sale) li.append(button("Refund", () => openRefund(sale, i)), button("Undo sale", () => undo("sale", sale.sale_id, `Undo the sale of ${i.title}?`)));
     else {
+      const held = data.deposits.find((d) => d.item_id === i.item_id);
+      if (i.status === "In Stock") li.append(button("Deposit", () => openDeposit(i)));
+      if (held) li.append(button("Refund deposit", () => closeDeposit(i, held, "refunded", `Give back the ${money(held.amount)} deposit?`)),
+        button("Keep deposit", () => closeDeposit(i, held, "forfeited", `Keep the ${money(held.amount)} deposit as income?`)));
       li.append(button("Sell", () => {
         selling = i.item_id;
         $("sell").reset();
+        saleId = crypto.randomUUID();
+        $("applyBox").hidden = !held;
+        $("applyDeposit").checked = !!held;
         $("sellTitle").textContent = `Sell ${i.title}`;
         $("sell").hidden = false;
         $("sell").scrollIntoView();
@@ -73,7 +80,7 @@ async function open(itemId) {
   page = await api.itemPage(sheetId, itemId);
   eventId = crypto.randomUUID();
   const { item, specs, fields } = page, form = $("edit");
-  const sale = data.sales.find((s) => s.item_id === itemId);
+  const sale = page.item.status === "Sold" ? data.sales.findLast((s) => s.item_id === itemId) : undefined;
   const costs = data.costs.filter((c) => c.item_id === itemId);
   const total = Number(item.cost) + costs.reduce((a, c) => a + Number(c.amount), 0);
   const held = Math.floor((sale ? sale.date : Date.now() / 86400000 + 25569) - item.acquired_date);
@@ -142,7 +149,7 @@ $("search").oninput = $("filter").onchange = render;
 
 async function refresh() {
   data = await api.load(sheetId);
-  const stock = data.items.filter((i) => i.status === "In Stock");
+  const stock = data.items.filter((i) => ["In Stock", "Reserved"].includes(i.status));
   const stockCost = stock.reduce((a, i) => a + Number(i.cost), 0) + data.costs.filter((c) => stock.some((i) => i.item_id === c.item_id)).reduce((a, c) => a + Number(c.amount), 0);
   $("loanSel").replaceChildren(new Option("New loan", ""), ...data.loans.filter((l) => data.owed[l.loan_id] > 0)
     .map((l) => new Option(`${l.lender}, ${money(data.owed[l.loan_id] / 100)} owed`, l.loan_id)));
@@ -153,7 +160,7 @@ async function refresh() {
   }));
   $("stats").replaceChildren(...[
     ["Bank", money(data.bank / 100)], ["Cash", money(data.cash / 100)], ["Net profit", money(data.profit / 100)],
-    ["Stock at cost", money(stockCost)], ["Net worth (with personal money)", money((data.bank + data.cash - data.owedTotal) / 100 + stockCost)], ["Owed on loans", money(data.owedTotal / 100)], ["In stock", stock.length], ["Sold", data.sales.length],
+    ["Stock at cost", money(stockCost)], ["Net worth (with personal money)", money((data.bank + data.cash - data.owedTotal - data.heldTotal) / 100 + stockCost)], ["Owed on loans", money(data.owedTotal / 100)], ["Deposits held", money(data.heldTotal / 100)], ["In stock", stock.length], ["Sold", data.sales.length],
   ].map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
   $("opening").hidden = data.hasOpening;
   render();
@@ -203,9 +210,45 @@ $("check").onsubmit = (event) => submit(event, async (d) => {
   if (!confirm(`Your records say ${money(calculated / 100)}. You entered ${money(actual / 100)}. Save a correction of ${money((actual - calculated) / 100)}?`)) throw new Error("Nothing was saved.");
   await api.reconcile(sheetId, { id: once("check"), account: d.account, actual, date: today() }); done("check", event);
 });
+function openDeposit(i) {
+  depositing = i;
+  $("deposit").reset();
+  $("depositTitle").textContent = `Deposit for ${i.title}`;
+  $("deposit").hidden = false;
+  $("deposit").scrollIntoView();
+}
+function openRefund(sale, i) {
+  refunding = sale;
+  $("refund").reset();
+  $("refundTitle").textContent = `Refund for ${i.title}`;
+  $("refund").hidden = false;
+  $("refund").scrollIntoView();
+}
+async function closeDeposit(i, held, action, question) {
+  if (!confirm(question)) return;
+  try {
+    say("Saving…");
+    await api.deposit(sheetId, { id: crypto.randomUUID(), action, itemId: i.item_id, date: today() });
+    say("Saved.");
+    await refresh();
+  } catch (e) { say(e.message); }
+}
+$("deposit").onsubmit = (event) => submit(event, async (d) => {
+  await api.deposit(sheetId, { id: once("deposit"), action: "received", itemId: depositing.item_id, cents: cents(d.amount), account: d.account, buyer: d.buyer, date: d.date });
+  done("deposit", event);
+  $("deposit").hidden = true;
+});
+$("refund").onsubmit = (event) => submit(event, async (d) => {
+  await api.refund(sheetId, { id: once("refund"), saleId: refunding.sale_id, cents: cents(d.amount), account: d.account, returned: d.returned === "yes", date: d.date });
+  done("refund", event);
+  $("refund").hidden = true;
+});
+$("cancelDeposit").onclick = () => ($("deposit").hidden = true);
+$("cancelRefund").onclick = () => ($("refund").hidden = true);
 $("cancel").onclick = () => ($("sell").hidden = true);
 $("sell").onsubmit = (event) => submit(event, async (d) => {
-  await api.sell(sheetId, { ...d, itemId: selling, etransfer: cents(d.etransfer), cash: cents(d.cash), fees: cents(d.fees), shipping: cents(d.shipping) });
+  const tradeIn = d.tradeTitle.trim() ? { title: d.tradeTitle.trim(), category: d.tradeCategory, cents: cents(d.tradeValue) } : null;
+  await api.sell(sheetId, { ...d, id: saleId, itemId: selling, depositApplied: d.applyDeposit === "on", tradeIn, etransfer: cents(d.etransfer), cash: cents(d.cash), fees: cents(d.fees), shipping: cents(d.shipping) });
   $("sell").hidden = true;
 });
 $("opening").onsubmit = (event) => submit(event, (d) =>

@@ -6,10 +6,12 @@ export const TABS = {
   LaptopDetails: ["item_id", "brand", "model", "cpu", "ram", "storage", "gpu", "screen", "serial", "battery_health", "condition", "cosmetic", "accessories"],
   CarDetails: ["item_id", "year", "make", "model", "mileage_km", "vin", "condition"],
   Loans: ["entry_id", "loan_id", "date", "lender", "kind", "principal", "interest", "account", "reverses_id"],
+  Deposits: ["entry_id", "deposit_id", "item_id", "date", "action", "amount", "account", "buyer", "sale_id", "reverses_id"],
+  Refunds: ["refund_id", "sale_id", "item_id", "date", "amount", "account", "item_returned", "cogs_recovered", "reverses_id"],
   Reconciliations: ["rec_id", "date", "account", "actual_balance", "calculated_balance", "difference"],
   History: ["event_id", "timestamp", "item_id", "action", "before", "after"],
   Photos: ["photo_id", "item_id", "file_id", "removed_at"],
-  Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform", "reverses_id"],
+  Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform", "reverses_id", "deposit_applied", "trade_in_value", "trade_in_item_id"],
   Repairs: ["repair_id", "item_id", "date", "description", "cost", "reverses_id"],
   Expenses: ["expense_id", "item_id", "date", "category", "description", "amount", "reverses_id"],
   Lots: ["lot_id", "date", "supplier", "item_count", "purchase_price", "extra_costs", "total_cost", "method", "paid_from"],
@@ -49,6 +51,11 @@ export function allocate(total, items, method) {
 }
 
 const live = (list, key) => list.filter((r) => !r.reverses_id && !list.some((x) => x.reverses_id === r[key]));
+
+const openDeposits = (list) => {
+  const events = live(list, "entry_id");
+  return events.filter((d) => d.action === "received" && !events.some((x) => x.deposit_id === d.deposit_id && x.action !== "received"));
+};
 
 export function client(token, fetcher = fetch) {
   async function call(url, body) {
@@ -122,7 +129,7 @@ export function client(token, fetcher = fetch) {
   }
   const sheetIds = async (id) => Object.fromEntries((await call(`${SHEETS}/${id}?fields=sheets.properties`))
     .sheets.map((s) => [s.properties.title, s.properties.sheetId]));
-  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost", "amount", "list_price", "original_list_price", "principal", "interest", "actual_balance", "calculated_balance", "difference"];
+  const moneyColumns = ["signed_amount", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "purchase_price", "extra_costs", "total_cost", "amount", "list_price", "original_list_price", "principal", "interest", "actual_balance", "calculated_balance", "difference", "deposit_applied", "trade_in_value", "cogs_recovered"];
   const row = (head, record) => ({ values: head.map((h) => {
     const c = cell(record[h] ?? "");
     if (moneyColumns.includes(h)) return format(c, "CURRENCY", "$#,##0.00");
@@ -179,14 +186,20 @@ export function client(token, fetcher = fetch) {
     await assertTest(id);
     const inventory = await rows(id, "Inventory");
     const sales = await rows(id, "Sales");
-    const saleId = `sale-${sale.itemId}-${sales.list.filter((s) => s.item_id === sale.itemId).length}`;
-    if (live(sales.list, "sale_id").some((s) => s.item_id === sale.itemId)) return "already saved";
+    if (sales.list.some((s) => s.sale_id === sale.id)) return "already saved";
     const index = inventory.list.findIndex((r) => r.item_id === sale.itemId);
     const item = inventory.list[index];
-    if (!item || item.status !== "In Stock") throw new Error("This item is not in stock, so it cannot be sold.");
+    const deposits = await rows(id, "Deposits");
+    const held = openDeposits(deposits.list).find((d) => d.item_id === sale.itemId);
+    if (!item || !["In Stock", "Reserved"].includes(item.status)) throw new Error("This item is not in stock, so it cannot be sold.");
+    if (held && !sale.depositApplied) throw new Error("This item has a deposit on hold. Apply it to the sale, or refund it first.");
+    if (sale.depositApplied && !held) throw new Error("This item has no deposit on hold.");
     const date = dateSerial(sale.date);
     if (!(date >= item.acquired_date)) throw new Error("The sale date cannot be before the date you bought it.");
-    const price = sale.etransfer + sale.cash;
+    const deposit = sale.depositApplied ? Math.round(held.amount * 100) : 0;
+    const trade = sale.tradeIn?.cents ?? 0;
+    if (sale.tradeIn && (!sale.tradeIn.title || trade <= 0)) throw new Error("Enter the trade-in item and its value.");
+    const price = sale.etransfer + sale.cash + deposit + trade;
     if (price <= 0) throw new Error("Enter how much you were paid.");
     const cogs = Math.round(item.cost * 100);
     const profit = price - cogs - sale.fees - sale.shipping;
@@ -194,17 +207,72 @@ export function client(token, fetcher = fetch) {
     const ledger = await rows(id, "Transactions");
     const money = [["bank", sale.etransfer, "sale"], ["cash", sale.cash, "sale"], [sale.costsFrom, -sale.fees, "fees"], [sale.costsFrom, -sale.shipping, "shipping"]];
     const requests = [
-      append(ids.Sales, sales.head, { sale_id: saleId, item_id: sale.itemId, date, sale_price: price / 100,
+      append(ids.Sales, sales.head, { sale_id: sale.id, item_id: sale.itemId, date, sale_price: price / 100,
         etransfer: sale.etransfer / 100, cash: sale.cash / 100, fees: sale.fees / 100, shipping: sale.shipping / 100,
-        cogs: cogs / 100, net_profit: profit / 100, platform: sale.platform }),
-      { updateCells: { start: { sheetId: ids.Inventory, rowIndex: index + 1, columnIndex: inventory.head.indexOf("status") },
-        rows: [{ values: [cell("Sold")] }], fields: "userEnteredValue" } },
+        cogs: cogs / 100, net_profit: profit / 100, platform: sale.platform, deposit_applied: deposit / 100,
+        trade_in_value: trade / 100, trade_in_item_id: trade ? `${sale.id}-trade` : "" }),
+      setStatus(ids, inventory, sale.itemId, "Sold"),
       ...money.filter(([, cents]) => cents !== 0).map(([account, cents, type], n) =>
-        append(ids.Transactions, ledger.head, { txn_id: `${saleId}-${n}`, date, account, signed_amount: cents / 100, type, source_id: saleId })),
+        append(ids.Transactions, ledger.head, { txn_id: `${sale.id}-${n}`, date, account, signed_amount: cents / 100, type, source_id: sale.id })),
     ];
+    if (deposit) requests.push(append(ids.Deposits, deposits.head, { entry_id: `${sale.id}-dep`, deposit_id: held.deposit_id, item_id: sale.itemId,
+      date, action: "applied", amount: deposit / 100, account: held.account, buyer: held.buyer, sale_id: sale.id }));
+    if (trade) requests.push(append(ids.Inventory, inventory.head, { item_id: `${sale.id}-trade`, category: sale.tradeIn.category, title: sale.tradeIn.title,
+      status: "In Stock", source: "trade_in", acquired_date: date, cost: trade / 100, notes: "", created_at: new Date().toISOString() }));
     await call(`${SHEETS}/${id}:batchUpdate`, { requests });
     const after = await rows(id, "Inventory");
     if (after.list.find((r) => r.item_id === sale.itemId)?.status !== "Sold") throw new Error("Could not confirm the sale. Check your sheet.");
+    return "saved";
+  }
+
+  async function deposit(id, d) {
+    await assertTest(id);
+    const deposits = await rows(id, "Deposits");
+    if (deposits.list.some((x) => x.entry_id === d.id)) return "already saved";
+    const inventory = await rows(id, "Inventory");
+    const item = inventory.list.find((r) => r.item_id === d.itemId);
+    const open = openDeposits(deposits.list).find((x) => x.item_id === d.itemId);
+    const ids = await sheetIds(id), ledger = await rows(id, "Transactions"), date = dateSerial(d.date);
+    const requests = [];
+    if (d.action === "received") {
+      positive(d.cents);
+      if (item?.status !== "In Stock") throw new Error("A deposit can only be taken on an item that is in stock.");
+      requests.push(append(ids.Deposits, deposits.head, { entry_id: d.id, deposit_id: d.id, item_id: d.itemId, date, action: "received", amount: d.cents / 100, account: d.account, buyer: d.buyer }),
+        append(ids.Transactions, ledger.head, { txn_id: `txn-${d.id}`, date, account: d.account, signed_amount: d.cents / 100, type: "deposit", source_id: d.id }),
+        setStatus(ids, inventory, d.itemId, "Reserved"));
+    } else {
+      if (!open) throw new Error("This item has no deposit on hold.");
+      requests.push(append(ids.Deposits, deposits.head, { entry_id: d.id, deposit_id: open.deposit_id, item_id: d.itemId, date, action: d.action, amount: open.amount, account: open.account, buyer: open.buyer }),
+        setStatus(ids, inventory, d.itemId, "In Stock"));
+      if (d.action === "refunded") requests.push(append(ids.Transactions, ledger.head, { txn_id: `txn-${d.id}`, date, account: open.account, signed_amount: -open.amount, type: "deposit_refund", source_id: d.id }));
+    }
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    if (!(await rows(id, "Deposits")).list.some((x) => x.entry_id === d.id)) throw new Error("Could not confirm the save. Press Save again.");
+    return "saved";
+  }
+
+  async function refund(id, r) {
+    await assertTest(id);
+    const refunds = await rows(id, "Refunds");
+    if (refunds.list.some((x) => x.refund_id === r.id)) return "already saved";
+    const sale = live((await rows(id, "Sales")).list, "sale_id").find((s) => s.sale_id === r.saleId);
+    if (!sale) throw new Error("That sale was not found.");
+    positive(r.cents);
+    const prior = live(refunds.list, "refund_id").filter((x) => x.sale_id === r.saleId);
+    const limit = Math.round((sale.sale_price - Number(sale.trade_in_value || 0)) * 100) - prior.reduce((a, x) => a + Math.round(x.amount * 100), 0);
+    if (r.cents > limit) throw new Error(`At most $${(limit / 100).toFixed(2)} can still be refunded on this sale.`);
+    const inventory = await rows(id, "Inventory");
+    if (r.returned && (inventory.list.find((i) => i.item_id === sale.item_id)?.status !== "Sold" || prior.some((x) => x.item_returned === "yes")))
+      throw new Error("This item is not marked sold, so it cannot be returned to stock.");
+    const ids = await sheetIds(id), ledger = await rows(id, "Transactions"), date = dateSerial(r.date);
+    const requests = [
+      append(ids.Refunds, refunds.head, { refund_id: r.id, sale_id: r.saleId, item_id: sale.item_id, date, amount: r.cents / 100, account: r.account,
+        item_returned: r.returned ? "yes" : "no", cogs_recovered: r.returned ? sale.cogs : 0 }),
+      append(ids.Transactions, ledger.head, { txn_id: `txn-${r.id}`, date, account: r.account, signed_amount: -r.cents / 100, type: "refund", source_id: r.id }),
+    ];
+    if (r.returned) requests.push(setStatus(ids, inventory, sale.item_id, "In Stock"));
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    if (!(await rows(id, "Refunds")).list.some((x) => x.refund_id === r.id)) throw new Error("Could not confirm the save. Press Save again.");
     return "saved";
   }
 
@@ -260,14 +328,29 @@ export function client(token, fetcher = fetch) {
       if (type === "transfer" || type === "personal") {
         if (ledger.list.some((t) => t.txn_id.startsWith("void-") && t.source_id === key)) return "already saved";
       } else {
-      const [tab, idColumn] = { sale: ["Sales", "sale_id"], repair: ["Repairs", "repair_id"], expense: ["Expenses", "expense_id"], loan: ["Loans", "entry_id"] }[type];
+      const [tab, idColumn] = { sale: ["Sales", "sale_id"], repair: ["Repairs", "repair_id"], expense: ["Expenses", "expense_id"], loan: ["Loans", "entry_id"], deposit: ["Deposits", "entry_id"], refund: ["Refunds", "refund_id"] }[type];
       const table = await rows(id, tab);
       if (table.list.some((r) => r.reverses_id === key)) return "already saved";
       const original = table.list.find((r) => r[idColumn] === key);
       if (!original) throw new Error("That entry was not found.");
       const opposite = Object.fromEntries(Object.entries(original).map(([k, v]) => [k, moneyColumns.includes(k) || k === "cost" ? -v : v]));
       requests.push(append(ids[tab], table.head, { ...opposite, [idColumn]: `void-${key}`, date, reverses_id: key }));
-      if (type === "sale") requests.push(setStatus(ids, inventory, original.item_id, "In Stock"));
+      const status = inventory.list.find((r) => r.item_id === original.item_id)?.status;
+      if (type === "sale") {
+        if (live((await rows(id, "Refunds")).list, "refund_id").some((r) => r.sale_id === key)) throw new Error("Undo this sale's refunds first.");
+        const trade = inventory.list.find((r) => r.item_id === original.trade_in_item_id);
+        if (trade && trade.status !== "In Stock") throw new Error("The trade-in item was already sold, so this sale cannot be undone.");
+        const deposits = await rows(id, "Deposits");
+        const applied = deposits.list.find((d) => d.sale_id === key && d.action === "applied");
+        requests.push(setStatus(ids, inventory, original.item_id, applied ? "Reserved" : "In Stock"));
+        if (trade) requests.push(setStatus(ids, inventory, trade.item_id, "Removed"));
+        if (applied) requests.push(append(ids.Deposits, deposits.head, { ...applied, entry_id: `void-${applied.entry_id}`, amount: -applied.amount, reverses_id: applied.entry_id }));
+      }
+      if (type === "deposit") requests.push(setStatus(ids, inventory, original.item_id, original.action === "received" ? "In Stock" : "Reserved"));
+      if (type === "refund" && original.item_returned === "yes") {
+        if (status !== "In Stock") throw new Error("The returned item is no longer in stock, so this refund cannot be undone.");
+        requests.push(setStatus(ids, inventory, original.item_id, "Sold"));
+      }
       }
     }
     for (const t of ledger.list.filter((t) => t.source_id === key && t.type !== "reversal")) {
@@ -279,7 +362,7 @@ export function client(token, fetcher = fetch) {
 
   async function load(id) {
     const tables = {};
-    for (const tab of ["Inventory", "Sales", "Transactions", "Lots", "Repairs", "Expenses", "Loans"]) tables[tab] = (await rows(id, tab)).list;
+    for (const tab of ["Inventory", "Sales", "Transactions", "Lots", "Repairs", "Expenses", "Loans", "Deposits", "Refunds"]) tables[tab] = (await rows(id, tab)).list;
     const cents = (v) => Math.round(v * 100);
     const items = tables.Inventory.filter((i) => i.status !== "Removed");
     const sales = live(tables.Sales, "sale_id");
@@ -292,17 +375,22 @@ export function client(token, fetcher = fetch) {
     const counted = costs.filter((c) => !c.item_id || sold.has(c.item_id));
     const balance = (account) => tables.Transactions.filter((t) => t.account === account).reduce((a, t) => a + cents(t.signed_amount), 0);
     const loans = live(tables.Loans, "entry_id");
+    const held = openDeposits(tables.Deposits);
+    const forfeited = live(tables.Deposits, "entry_id").filter((d) => d.action === "forfeited");
+    const refunds = live(tables.Refunds, "refund_id");
     const owed = {};
     for (const l of loans) owed[l.loan_id] = (owed[l.loan_id] ?? 0) + (l.kind === "borrow" ? 1 : -1) * cents(l.principal);
     const voided = new Set(tables.Transactions.filter((t) => t.type === "reversal").map((t) => t.source_id));
     const entries = tables.Transactions.filter((t) => ["transfer", "personal", "loan", "loan_payment"].includes(t.type)
       && !voided.has(t.source_id) && !(t.type === "transfer" && t.signed_amount > 0));
     return {
-      items, sales, costs, lots: tables.Lots, owed, entries,
+      items, sales, costs, lots: tables.Lots, owed, entries, deposits: held,
+      heldTotal: held.reduce((a, d) => a + cents(d.amount), 0),
       loans: loans.filter((l) => l.kind === "borrow"),
       owedTotal: Object.values(owed).reduce((a, b) => a + b, 0),
       profit: sales.reduce((a, s) => a + cents(s.net_profit), 0) - counted.reduce((a, c) => a + cents(c.amount), 0)
-        - loans.reduce((a, l) => a + cents(l.interest || 0), 0),
+        - loans.reduce((a, l) => a + cents(l.interest || 0), 0) + forfeited.reduce((a, d) => a + cents(d.amount), 0)
+        + refunds.reduce((a, r) => a + cents(r.cogs_recovered || 0) - cents(r.amount), 0),
       bank: balance("bank"), cash: balance("cash"),
       hasOpening: tables.Transactions.some((t) => t.type === "opening"),
     };
@@ -447,5 +535,5 @@ export function client(token, fetcher = fetch) {
     return post(id, entries, ["Reconciliations", "rec_id", r.id]);
   }
 
-  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, addItem, sell, setOpening, load };
+  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, deposit, refund, addItem, sell, setOpening, load };
 }
