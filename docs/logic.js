@@ -57,6 +57,51 @@ const openDeposits = (list) => {
   return events.filter((d) => d.action === "received" && !events.some((x) => x.deposit_id === d.deposit_id && x.action !== "received"));
 };
 
+const SERIAL = (y, m, d) => Date.UTC(y, m, d) / 86400000 + 25569;
+export function periodRange(kind, todayIso, from, to) {
+  const [y, m, d] = todayIso.split("-").map(Number), t = SERIAL(y, m - 1, d);
+  return ({ today: [t, t], week: [t - 6, t], month30: [t - 29, t], month: [SERIAL(y, m - 1, 1), t],
+    lastMonth: [SERIAL(y, m - 2, 1), SERIAL(y, m - 1, 1) - 1], year: [SERIAL(y, 0, 1), t], all: [null, null],
+    custom: [from ? dateSerial(from) : null, to ? dateSerial(to) : null] })[kind];
+}
+
+// Turns records into dated events, then totals the ones inside the period.
+// Sale costs count on the sale date, so history is not rewritten by later changes.
+export function report(data, [from, to]) {
+  const c = (v) => Math.round(Number(v || 0) * 100);
+  const inside = (d) => (from === null || d >= from) && (to === null || d <= to);
+  const itemOf = (id) => data.items.find((i) => i.item_id === id);
+  const events = [];
+  const push = (e) => inside(e.date) && events.push({ revenue: 0, cogs: 0, expense: 0, profit: 0, bought: 0, category: "General", ...e });
+  const soldAt = new Map(data.sales.map((s) => [s.item_id, s.date]));
+  for (const s of data.sales) {
+    const fees = c(s.fees) + c(s.shipping);
+    push({ date: s.date, category: itemOf(s.item_id)?.category ?? "General", revenue: c(s.sale_price), cogs: c(s.cogs), expense: fees, profit: c(s.sale_price) - c(s.cogs) - fees, sale: s });
+  }
+  for (const k of data.costs) {
+    if (k.item_id && !soldAt.has(k.item_id)) continue; // costs on unsold items stay in stock value
+    push({ date: k.item_id ? Math.max(k.date, soldAt.get(k.item_id)) : k.date, category: itemOf(k.item_id)?.category ?? "General", expense: c(k.amount), profit: -c(k.amount), forSale: !!k.item_id });
+  }
+  for (const r of data.refunds) push({ date: r.date, category: itemOf(r.item_id)?.category ?? "General", revenue: -c(r.amount), cogs: -c(r.cogs_recovered), profit: c(r.cogs_recovered) - c(r.amount) });
+  for (const l of data.repayments) push({ date: l.date, expense: c(l.interest), profit: -c(l.interest) });
+  for (const d of data.forfeited) push({ date: d.date, profit: c(d.amount) });
+  for (const i of data.items) if (!["salvage", "opening"].includes(i.source)) push({ date: i.acquired_date, category: i.category, bought: c(i.cost), noProfit: true });
+  const sum = (key, list = events) => list.reduce((a, e) => a + e[key], 0);
+  const sales = events.filter((e) => e.sale);
+  const soldProfit = sum("profit", events.filter((e) => e.sale || e.forSale));
+  const days = sales.map((e) => e.date - (itemOf(e.sale.item_id)?.acquired_date ?? e.date));
+  const spend = (account) => -data.transactions.filter((t) => t.account === account && inside(t.date) && t.signed_amount < 0
+    && ["purchase", "repair", "expense", "fees", "shipping"].includes(t.type)).reduce((a, t) => a + c(t.signed_amount), 0);
+  const totals = {
+    revenue: sum("revenue"), cogs: sum("cogs"), expense: sum("expense"), profit: sum("profit"), bought: sum("bought"),
+    soldCount: sales.length, avgProfit: sales.length ? soldProfit / sales.length : 0, avgDays: days.length ? days.reduce((a, b) => a + b, 0) / days.length : 0,
+    etransfer: sales.reduce((a, e) => a + c(e.sale.etransfer), 0), cash: sales.reduce((a, e) => a + c(e.sale.cash), 0),
+    spentBank: spend("bank"), spentCash: spend("cash"),
+  };
+  totals.gross = totals.revenue - totals.cogs;
+  return { totals, events };
+}
+
 export function client(token, fetcher = fetch) {
   async function call(url, body) {
     const res = await fetcher(url, {
@@ -445,7 +490,8 @@ export function client(token, fetcher = fetch) {
     const entries = tables.Transactions.filter((t) => ["transfer", "personal", "loan", "loan_payment"].includes(t.type)
       && !voided.has(t.source_id) && !(t.type === "transfer" && t.signed_amount > 0));
     return {
-      items, sales, costs, lots: tables.Lots, owed, entries, deposits: held,
+      items, sales, costs, lots: tables.Lots, owed, entries, deposits: held, refunds, forfeited,
+      repayments: loans.filter((l) => l.kind === "repay"), transactions: tables.Transactions,
       heldTotal: held.reduce((a, d) => a + cents(d.amount), 0),
       loans: loans.filter((l) => l.kind === "borrow"),
       owedTotal: Object.values(owed).reduce((a, b) => a + b, 0),

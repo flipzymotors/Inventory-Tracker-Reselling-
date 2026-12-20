@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { client, TABS } from "../docs/logic.js";
+import { client, TABS, periodRange, report } from "../docs/logic.js";
+import { bucketize } from "../docs/charts.js";
 
 // A stand-in for Google that keeps rows in memory.
 function fake(environment = "TEST") {
@@ -212,4 +213,24 @@ test("a part can be sold or installed, and an installed part lowers that item's 
   await api.undo("s", "install", "i1", "2026-12-15");
   data = await api.load("s");
   assert.deepEqual([data.items.find((i: any) => i.item_id === "po2-p2").status, data.costs.length], ["In Stock", 0]);
+});
+
+test("report totals match the running profit and respect the period", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  await api.addCost("s", { id: "r1", kind: "repair", itemId: "a1", cents: 4000, date: "2026-12-11", paidFrom: "cash", description: "Fan" });
+  await api.sell("s", { id: "s1", itemId: "a1", etransfer: 30000, cash: 5000, fees: 1000, shipping: 0, costsFrom: "cash", date: "2026-12-14", platform: "", depositApplied: false, tradeIn: null });
+  await api.loan("s", { id: "l1", loanId: "L", lender: "Sam", kind: "borrow", principal: 50000, interest: 0, account: "bank", date: "2026-12-12" });
+  await api.loan("s", { id: "l2", loanId: "L", lender: "Sam", kind: "repay", principal: 10000, interest: 500, account: "bank", date: "2026-12-15" });
+  await api.refund("s", { id: "f1", saleId: "s1", cents: 2000, account: "bank", returned: false, date: "2026-12-16" });
+  await api.addCost("s", { id: "e1", kind: "expense", itemId: "", cents: 1500, date: "2026-12-17", paidFrom: "cash", description: "Tape", category: "Supplies" });
+  const data = await api.load("s");
+  const all = report(data, [null, null]).totals;
+  assert.deepEqual([all.profit, data.profit], [950, 950]);
+  assert.deepEqual([all.revenue, all.cogs, all.etransfer, all.cash, all.soldCount, all.avgDays], [33000, 25050, 30000, 5000, 1, 1]);
+  const later = report(data, periodRange("custom", "2026-12-19", "2026-12-15", "2026-12-31")).totals;
+  assert.deepEqual([later.revenue, later.profit, later.soldCount], [-2000, -4000, 0]);
+  assert.equal(report(data, periodRange("today", "2026-12-14")).totals.revenue, 35000);
+  assert.equal(periodRange("lastMonth", "2026-01-15")[0], periodRange("custom", "", "2025-12-01")[0]);
+  assert.equal(bucketize(report(data, [null, null]).events, [null, null]).labels.join(), "2026-12");
 });

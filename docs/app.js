@@ -1,4 +1,5 @@
-import { client, parseMoney } from "./logic.js";
+import { client, parseMoney, periodRange, report } from "./logic.js";
+import { bars, bucketize } from "./charts.js";
 const $ = (id) => document.getElementById(id);
 const say = (text) => ($("status").textContent = text);
 const money = (n) => Number(n).toLocaleString("en-CA", { style: "currency", currency: "CAD" });
@@ -12,7 +13,7 @@ const el = (tag, ...children) => { const e = document.createElement(tag); e.appe
 const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
 
 function show(view) {
-  for (const id of ["stock", "add", "bulk", "costs", "money", "item"]) $(id).hidden = id !== view;
+  for (const id of ["dash", "stock", "add", "bulk", "costs", "money", "item"]) $(id).hidden = id !== view;
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
 }
 document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
@@ -173,6 +174,7 @@ async function refresh() {
   ].map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
   $("opening").hidden = data.hasOpening;
   render();
+  renderDash();
 }
 
 async function submit(event, work) {
@@ -281,6 +283,28 @@ $("install").onsubmit = (event) => submit(event, async (d) => {
 });
 $("cancelPartout").onclick = () => ($("partout").hidden = true);
 $("cancelInstall").onclick = () => ($("install").hidden = true);
+function renderDash() {
+  const kind = $("period").value;
+  $("customDates").hidden = kind !== "custom";
+  const range = periodRange(kind, today(), $("from").value, $("to").value);
+  const { totals: t, events } = report(data, range), m = (v) => money(v / 100), has = t.soldCount > 0;
+  $("report").replaceChildren(...[
+    ["Revenue", m(t.revenue)], ["Cost of goods sold", m(t.cogs)], ["Gross profit", m(t.gross)], ["Expenses", m(t.expense)], ["Net profit", m(t.profit)],
+    ["Inventory bought", m(t.bought)], ["Items sold", t.soldCount], ["Average profit per item", has ? m(t.avgProfit) : "n/a"],
+    ["Average days to sell", has ? t.avgDays.toFixed(1) : "n/a"], ["Received by e-transfer", m(t.etransfer)], ["Received in cash", m(t.cash)],
+    ["Spent from bank", m(t.spentBank)], ["Spent from cash", m(t.spentCash)],
+  ].map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
+  const { labels, key } = bucketize(events, range);
+  const add = (title, names, series) => { const f = el("figure", el("figcaption", title), bars(document, title, names, series)); f.className = "chart"; f.style.margin = "0 0 12px"; return f; };
+  const by = (field) => labels.map((l) => events.filter((e) => key(e.date) === l).reduce((a, e) => a + e[field], 0));
+  const cats = [...new Set(events.filter((e) => !e.noProfit && e.profit).map((e) => e.category))];
+  $("charts").replaceChildren(...(labels.length ? [
+    add("Revenue, expenses and profit", labels, [{ name: "Revenue", color: "#0f7a66", values: by("revenue") }, { name: "Expenses", color: "#c05621", values: by("expense") }, { name: "Net profit", color: "#2b6cb0", values: by("profit") }]),
+    add("Bought versus sold", labels, [{ name: "Inventory bought", color: "#805ad5", values: by("bought") }, { name: "Revenue", color: "#0f7a66", values: by("revenue") }]),
+    add("Profit by category", cats, [{ name: "Net profit", color: "#2b6cb0", values: cats.map((c) => events.filter((e) => e.category === c && !e.noProfit).reduce((a, e) => a + e.profit, 0)) }]),
+  ] : [el("p", "No activity in this period.")]));
+}
+$("period").onchange = $("from").onchange = $("to").onchange = () => data && renderDash();
 $("cancel").onclick = () => ($("sell").hidden = true);
 $("sell").onsubmit = (event) => submit(event, async (d) => {
   const tradeIn = d.tradeTitle.trim() ? { title: d.tradeTitle.trim(), category: d.tradeCategory, cents: cents(d.tradeValue) } : null;
@@ -309,6 +333,7 @@ $("connect").onclick = () => {
         await refresh();
         $("form").hidden = false; $("app").hidden = false; $("connect").textContent = "Reconnect"; $("setup").hidden = true;
         say("Connected.");
+        show("dash");
       } catch (e) { say(e.message); }
     },
   }).requestAccessToken();
