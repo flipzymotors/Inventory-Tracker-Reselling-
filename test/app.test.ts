@@ -4,23 +4,26 @@ import { client, TABS, periodRange, report, parseRules, suggest, DEFAULT_RULES }
 import { bucketize } from "../docs/charts.js";
 
 // A stand-in for Google that keeps rows in memory.
-function fake(environment = "TEST") {
+function fake(environment = "TEST", omit: string[] = []) {
   const data: Record<string, unknown[][]> = {
     Inventory: [TABS.Inventory], Transactions: [TABS.Transactions],
-    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], LaptopDetails: [TABS.LaptopDetails], CarDetails: [TABS.CarDetails], History: [TABS.History], Loans: [TABS.Loans], Deposits: [TABS.Deposits], Refunds: [TABS.Refunds], Reconciliations: [TABS.Reconciliations], Photos: [TABS.Photos], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
+    Settings: [TABS.Settings, ["environment", environment]], Sales: [TABS.Sales], Lots: [TABS.Lots], LaptopDetails: [TABS.LaptopDetails], CarDetails: [TABS.CarDetails], History: [TABS.History], Loans: [TABS.Loans], Deposits: [TABS.Deposits], Refunds: [TABS.Refunds], "Backup Log": [TABS["Backup Log"]], Reconciliations: [TABS.Reconciliations], Photos: [TABS.Photos], Repairs: [TABS.Repairs], Expenses: [TABS.Expenses],
   };
+  for (const tab of omit) delete data[tab];
   const names = Object.keys(data);
-  const state = { data, writes: 0, loseReply: false };
+  const state = { data, writes: 0, loseReply: false, copies: 0, corrupt: false };
   const fetcher = async (url: string, options: { body?: string }) => {
     let reply: unknown = { sheets: names.map((title, sheetId) => ({ properties: { title, sheetId } })) };
-    const tab = /values\/(\w+)/.exec(url)?.[1];
-    if (tab) reply = { values: data[tab] };
+    const tab = /values\/([\w%]+)/.exec(url)?.[1];
+    if (tab) reply = { values: data[decodeURIComponent(tab)] };
+    if (url.includes("values:batchGet")) reply = { valueRanges: [...url.matchAll(/ranges=([^&]+)/g)].map((m) => ({ values: url.includes("/file1/") && state.corrupt ? [] : data[decodeURIComponent(m[1]!)] })) };
+    if (url.endsWith("/copy")) state.copies++;
     if (url.endsWith(":batchUpdate")) {
       state.writes++;
       const value = (c: any) => Object.values(c.userEnteredValue)[0];
       for (const { appendCells: a, updateCells: u } of JSON.parse(options.body!).requests) {
         if (a) data[names[a.sheetId]!]!.push(a.rows[0].values.map(value));
-        if (u) data[names[u.start.sheetId]!]![u.start.rowIndex]![u.start.columnIndex] = value(u.rows[0].values[0]);
+        if (u && names[u.start.sheetId]) data[names[u.start.sheetId]!]![u.start.rowIndex]![u.start.columnIndex] = value(u.rows[0].values[0]);
       }
       if (state.loseReply) { state.loseReply = false; throw new Error("network dropped"); }
     }
@@ -270,4 +273,26 @@ test("an approved price change is saved once, remembered, and rules persist", as
   await api.saveRules("s", { eventId: "r2", text: "0 | review" });
   data = await api.load("s");
   assert.equal(data.rulesText, "0 | review");
+});
+
+test("an update that changes the sheet makes a checked backup first", async () => {
+  const { state, api } = fake("TEST", ["Backup Log"]);
+  assert.deepEqual(await api.upgradePlan("s"), ["new tab Backup Log"]);
+  await api.upgrade("s");
+  assert.deepEqual([state.copies, state.writes], [1, 1]);
+  const same = fake();
+  assert.deepEqual(await same.api.upgradePlan("s"), []);
+  await same.api.upgrade("s");
+  assert.equal(same.state.copies, 0);
+  const bad = fake("TEST", ["Backup Log"]);
+  bad.state.corrupt = true;
+  await assert.rejects(bad.api.upgrade("s"), /did not match/);
+  assert.equal(bad.state.writes, 0);
+});
+
+test("the latest backup result is reported", async () => {
+  const { state, api } = fake();
+  assert.equal((await api.load("s")).backup, null);
+  state.data["Backup Log"]!.push(["2026-12-20T02:00:00.000Z", "OK", "copy", "12 tabs checked"]);
+  assert.deepEqual((await api.load("s")).backup, { when: "2026-12-20T02:00:00.000Z", status: "OK" });
 });

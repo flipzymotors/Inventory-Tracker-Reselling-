@@ -9,6 +9,7 @@ export const TABS = {
   Deposits: ["entry_id", "deposit_id", "item_id", "date", "action", "amount", "account", "buyer", "sale_id", "reverses_id"],
   Refunds: ["refund_id", "sale_id", "item_id", "date", "amount", "account", "item_returned", "cogs_recovered", "reverses_id"],
   Reconciliations: ["rec_id", "date", "account", "actual_balance", "calculated_balance", "difference"],
+  "Backup Log": ["timestamp", "status", "copy", "details"],
   History: ["event_id", "timestamp", "item_id", "action", "before", "after"],
   Photos: ["photo_id", "item_id", "file_id", "removed_at"],
   Sales: ["sale_id", "item_id", "date", "sale_price", "etransfer", "cash", "fees", "shipping", "cogs", "net_profit", "platform", "reverses_id", "deposit_applied", "trade_in_value", "trade_in_item_id"],
@@ -160,7 +161,7 @@ export function client(token, fetcher = fetch) {
     return res.json();
   }
   async function rows(id, tab) {
-    const data = await call(`${SHEETS}/${id}/values/${tab}?valueRenderOption=UNFORMATTED_VALUE`);
+    const data = await call(`${SHEETS}/${id}/values/${encodeURIComponent(tab)}?valueRenderOption=UNFORMATTED_VALUE`);
     const [head = [], ...body] = data.values ?? [];
     for (const name of TABS[tab]) if (!head.includes(name)) throw new Error(`The ${tab} tab is missing the ${name} column.`);
     return { head, list: body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ""]))) };
@@ -231,23 +232,63 @@ export function client(token, fetcher = fetch) {
     ({ appendCells: { sheetId, rows: [row(head, record)], fields: "userEnteredValue,userEnteredFormat.numberFormat" } });
 
   // Adds missing tabs and columns to a TEST sheet. Existing rows are not touched.
-  async function upgrade(id) {
-    await assertTest(id);
+  async function upgradeRequests(id) {
     const ids = await sheetIds(id);
     let next = Math.max(...Object.values(ids));
-    const requests = [];
+    const requests = [], notes = [];
     for (const [title, names] of Object.entries(TABS)) {
       let sheetId = ids[title], head = [];
       if (sheetId === undefined) {
         sheetId = ++next;
+        notes.push(`new tab ${title}`);
         requests.push({ addSheet: { properties: { sheetId, title, gridProperties: { frozenRowCount: 1 } } } });
-      } else head = (await call(`${SHEETS}/${id}/values/${title}!1:1`)).values?.[0] ?? [];
+      } else head = (await call(`${SHEETS}/${id}/values/${encodeURIComponent(title)}!1:1`)).values?.[0] ?? [];
       const missing = names.filter((n) => !head.includes(n));
+      if (missing.length && head.length) notes.push(`new columns in ${title}: ${missing.join(", ")}`);
       if (missing.length) requests.push({ updateCells: { start: { sheetId, rowIndex: 0, columnIndex: head.length },
         rows: [{ values: missing.map(cell) }], fields: "userEnteredValue" } });
     }
-    if (requests.length) await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+    return { requests, notes };
   }
+  async function upgradePlan(id) {
+    await assertTest(id);
+    return (await upgradeRequests(id)).notes;
+  }
+  // A checked backup copy is made before any change to the sheet's structure.
+  async function upgrade(id) {
+    await assertTest(id);
+    const { requests } = await upgradeRequests(id);
+    if (!requests.length) return;
+    await snapshot(id, "before update");
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests });
+  }
+
+  async function allValues(id) {
+    const names = Object.keys(await sheetIds(id)).filter((n) => n !== "Backup Log");
+    const query = names.map((n) => `ranges=${encodeURIComponent(n)}`).join("&");
+    const data = await call(`${SHEETS}/${id}/values:batchGet?${query}&valueRenderOption=UNFORMATTED_VALUE`);
+    return data.valueRanges.map((r, i) => [names[i], r.values ?? []]);
+  }
+  async function snapshot(id, label) {
+    await assertTest(id);
+    const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+    const copy = await call(`${DRIVE}/${id}/copy`, { name: `${TITLE} - ${label} ${stamp}` });
+    if (JSON.stringify(await allValues(id)) !== JSON.stringify(await allValues(copy.id)))
+      throw new Error("The backup copy did not match your sheet, so nothing was changed.");
+    return copy.id;
+  }
+  async function exportXlsx(id) {
+    const type = encodeURIComponent("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    const res = await fetcher(`${DRIVE}/${id}/export?mimeType=${type}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error("The download failed.");
+    return res.blob();
+  }
+  async function backupStatus(id) {
+    if (!("Backup Log" in (await sheetIds(id)))) return null;
+    const last = (await rows(id, "Backup Log")).list.at(-1);
+    return last ? { when: last.timestamp, status: last.status } : null;
+  }
+
 
   // One lot, its items and its payment are saved in a single request.
   async function buyLot(id, lot, now = new Date()) {
@@ -576,7 +617,7 @@ export function client(token, fetcher = fetch) {
     const entries = tables.Transactions.filter((t) => ["transfer", "personal", "loan", "loan_payment"].includes(t.type)
       && !voided.has(t.source_id) && !(t.type === "transfer" && t.signed_amount > 0));
     return {
-      items, sales, costs, lots: tables.Lots, owed, entries, deposits: held, refunds, forfeited, history: tables.History,
+      items, sales, costs, lots: tables.Lots, owed, entries, deposits: held, refunds, forfeited, history: tables.History, backup: await backupStatus(id),
       rulesText: tables.Settings.find((s) => s.key === "aging_rules")?.value ?? DEFAULT_RULES,
       repayments: loans.filter((l) => l.kind === "repay"), transactions: tables.Transactions,
       heldTotal: held.reduce((a, d) => a + cents(d.amount), 0),
@@ -729,5 +770,5 @@ export function client(token, fetcher = fetch) {
     return post(id, entries, ["Reconciliations", "rec_id", r.id]);
   }
 
-  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, deposit, refund, partOut, install, setPrice, saveRules, addItem, sell, setOpening, load };
+  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, deposit, refund, partOut, install, setPrice, saveRules, upgradePlan, snapshot, exportXlsx, addItem, sell, setOpening, load };
 }

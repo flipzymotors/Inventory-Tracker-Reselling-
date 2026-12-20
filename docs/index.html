@@ -27,7 +27,7 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}.chart{background:var(--car
 <button id="connect">Connect</button>
 <div id="app" hidden>
 <div id="stats"></div>
-<nav><button data-view="dash" aria-pressed="false">Dashboard</button><button data-view="pricing" aria-pressed="false">Pricing</button><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button><button data-view="money" aria-pressed="false">Money</button></nav>
+<nav><button data-view="dash" aria-pressed="false">Dashboard</button><button data-view="pricing" aria-pressed="false">Pricing</button><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button><button data-view="backups" aria-pressed="false">Backups</button><button data-view="money" aria-pressed="false">Money</button></nav>
 <section id="add" hidden>
 <form id="form" hidden>
 <label>Category<select name="category"><option>Laptop</option><option>Car</option><option>Phone</option><option>Part</option><option>Other</option></select></label>
@@ -72,6 +72,25 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}.chart{background:var(--car
 <form id="rules"><h2>Aging rules</h2>
 <label>One rule per line, in days listed. Use <code>days | none</code>, <code>days | review</code> or <code>days | reduce | percent</code>. Add <code>| flag</code> to mark an item for attention. <code>wait | 7</code> sets days between changes.<textarea name="rules" rows="8"></textarea></label>
 <button>Save rules</button></form>
+</section>
+<section id="backups" hidden>
+<p>Backups are copies of your sheet, so a mistake never costs you your records. The "Last backup" card at the top shows the newest nightly copy.</p>
+<button type="button" id="backupNow">Make a checked backup copy now</button>
+<button type="button" id="download">Download a copy to this device (Excel file)</button>
+<p>Photos live in Google Drive and are not inside these copies. Removed photos are only hidden, never deleted.</p>
+<h2>Nightly backups (set up once)</h2>
+<ol><li>Press <b>Copy script</b> below.</li>
+<li>Open your sheet in Google Sheets, then <b>Extensions, Apps Script</b>. Delete anything there and paste.</li>
+<li>Press Save, choose <b>installDaily</b> in the function list, press <b>Run</b>, then <b>Allow</b>. If Google warns the app is unverified, choose Advanced, then continue: it is your own script.</li>
+<li>Reload this app. "Last backup" should say today.</li></ol>
+<button type="button" id="copyScript">Copy script</button>
+<textarea id="script" rows="6" readonly aria-label="Backup script"></textarea>
+<details><summary>How to restore from a backup</summary>
+<ol><li>In Google Drive, open the <b>Inventory backups</b> folder and open the copy you want.</li>
+<li>In your live sheet, first choose File, Make a copy, so nothing is lost.</li>
+<li>In the backup, right-click each data tab, then Copy to, Existing spreadsheet, and choose your live sheet.</li>
+<li>In the live sheet, delete each old tab and rename "Copy of ..." back to its original name.</li>
+<li>Reload this app and press Connect. Practice this on TEST before you rely on it.</li></ol></details>
 </section>
 <section id="costs" hidden>
 <form id="cost">

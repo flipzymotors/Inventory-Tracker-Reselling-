@@ -13,7 +13,7 @@ const el = (tag, ...children) => { const e = document.createElement(tag); e.appe
 const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
 
 function show(view) {
-  for (const id of ["dash", "pricing", "stock", "add", "bulk", "costs", "money", "item"]) $(id).hidden = id !== view;
+  for (const id of ["dash", "pricing", "backups", "stock", "add", "bulk", "costs", "money", "item"]) $(id).hidden = id !== view;
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
 }
 document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
@@ -170,7 +170,7 @@ async function refresh() {
   }));
   $("stats").replaceChildren(...[
     ["Bank", money(data.bank / 100)], ["Cash", money(data.cash / 100)], ["Net profit", money(data.profit / 100)],
-    ["Stock at cost", money(stockCost)], ["Net worth (with personal money)", money((data.bank + data.cash - data.owedTotal - data.heldTotal) / 100 + stockCost)], ["Owed on loans", money(data.owedTotal / 100)], ["Deposits held", money(data.heldTotal / 100)], ["In stock", stock.length], ["Sold", data.sales.length],
+    ["Stock at cost", money(stockCost)], ["Net worth (with personal money)", money((data.bank + data.cash - data.owedTotal - data.heldTotal) / 100 + stockCost)], ["Owed on loans", money(data.owedTotal / 100)], ["Deposits held", money(data.heldTotal / 100)], ["Last backup", backupText(data.backup)], ["In stock", stock.length], ["Sold", data.sales.length],
   ].map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
   $("opening").hidden = data.hasOpening;
   render();
@@ -348,6 +348,33 @@ function renderPricing() {
   }));
 }
 $("rules").onsubmit = (event) => submit(event, (d) => api.saveRules(sheetId, { eventId: once("rules"), text: d.rules }).then(() => done("rules", event)));
+function backupText(b) {
+  if (!b) return "None yet";
+  const days = Math.floor((Date.now() - Date.parse(b.when)) / 86400000);
+  return `${b.status === "OK" ? "" : "FAILED, "}${days <= 0 ? "today" : `${days} days ago`}`;
+}
+$("backupNow").onclick = async () => {
+  try {
+    say("Making a backup…");
+    await api.snapshot(sheetId, "manual backup");
+    say("Backup saved in your Google Drive and checked against your sheet.");
+  } catch (e) { say(e.message); }
+};
+$("download").onclick = async () => {
+  try {
+    say("Preparing the download…");
+    const link = el("a");
+    link.href = URL.createObjectURL(await api.exportXlsx(sheetId));
+    link.download = `inventory-${today()}.xlsx`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    say("Downloaded.");
+  } catch (e) { say(e.message); }
+};
+$("copyScript").onclick = async () => {
+  try { await navigator.clipboard.writeText($("script").value); say("Copied. Now paste it into Apps Script."); } catch { say("Could not copy. Select the text and copy it by hand."); }
+};
+fetch("backup.gs").then((r) => r.text()).then((t) => ($("script").value = t)).catch(() => {});
 $("cancel").onclick = () => ($("sell").hidden = true);
 $("sell").onsubmit = (event) => submit(event, async (d) => {
   const tradeIn = d.tradeTitle.trim() ? { title: d.tradeTitle.trim(), category: d.tradeCategory, cents: cents(d.tradeValue) } : null;
@@ -372,6 +399,9 @@ $("connect").onclick = () => {
         api = client(response.access_token);
         say("Opening your TEST sheet…");
         sheetId = await api.findOrCreate();
+        const plan = await api.upgradePlan(sheetId);
+        if (plan.length && !confirm(`This update changes your sheet: ${plan.join("; ")}. A backup copy will be made and checked first. Continue?`))
+          return say("Update not applied. Press Connect to try again.");
         await api.upgrade(sheetId);
         await refresh();
         $("form").hidden = false; $("app").hidden = false; $("connect").textContent = "Reconnect"; $("setup").hidden = true;
