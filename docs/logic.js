@@ -57,6 +57,52 @@ const openDeposits = (list) => {
   return events.filter((d) => d.action === "received" && !events.some((x) => x.deposit_id === d.deposit_id && x.action !== "received"));
 };
 
+export const DEFAULT_RULES = "wait | 7\n0 | none\n8 | review\n15 | reduce | 5\n31 | reduce | 10\n61 | reduce | 15 | flag";
+
+// One rule per line: "days | none", "days | review" or "days | reduce | percent" (add "| flag" to mark it).
+// "wait | days" sets the pause between price changes.
+export function parseRules(text) {
+  const rules = [];
+  let wait = 7;
+  for (const line of String(text).split("\n").map((l) => l.trim()).filter(Boolean)) {
+    const p = line.split("|").map((x) => x.trim());
+    if (p[0].toLowerCase() === "wait") {
+      wait = Number(p[1]);
+      if (!Number.isInteger(wait) || wait < 0) throw new Error("Wait must be a whole number of days.");
+      continue;
+    }
+    const from = Number(p[0]), action = p[1];
+    if (!Number.isInteger(from) || from < 0 || !["none", "review", "reduce"].includes(action))
+      throw new Error(`Cannot read this rule: "${line}". Use: days | none, review, or reduce | percent`);
+    const pct = action === "reduce" ? Number(p[2]) : 0;
+    if (action === "reduce" && !(pct > 0 && pct < 100)) throw new Error(`The percentage must be between 0 and 100: "${line}"`);
+    rules.push({ from, action, pct, flag: p.includes("flag") });
+  }
+  if (!rules.length) throw new Error("Add at least one rule.");
+  rules.sort((a, b) => a.from - b.from);
+  if (rules[0].from !== 0) throw new Error("The first rule must start at day 0.");
+  return { rules, wait };
+}
+
+// A rule-based suggestion, not a market value. Amounts are cents; days are date serials.
+export function suggest(item, { invested, previous = [], lastChange = null, today, set }) {
+  const held = today - item.acquired_date;
+  const asking = item.list_price === "" || item.list_price == null ? null : Math.round(item.list_price * 100);
+  if (asking === null) return { state: "unlisted", held, invested, reason: "No asking price yet, so there is nothing to reduce." };
+  const listed = today - (item.listed_date || item.acquired_date);
+  const rule = [...set.rules].reverse().find((r) => listed >= r.from);
+  const base = { held, listed, asking, original: Math.round((item.original_list_price || item.list_price) * 100), previous, invested,
+    profitNow: asking - invested, flag: rule.flag };
+  if (rule.action === "none") return { ...base, state: "ok", reason: `Listed ${listed} days. No change needed yet.` };
+  if (rule.action === "review") return { ...base, state: "review", reason: `Listed ${listed} days. Time to review the price.` };
+  if (lastChange !== null && today - lastChange < set.wait)
+    return { ...base, state: "wait", reason: `Listed ${listed} days, but the price changed ${today - lastChange} days ago. Waiting ${set.wait} days between changes.` };
+  const suggested = Math.round((asking * (1 - rule.pct / 100)) / 100) * 100;
+  if (suggested >= asking) return { ...base, state: "ok", reason: `Listed ${listed} days. The price is too low to reduce further.` };
+  return { ...base, state: "reduce", suggested, drop: asking - suggested, pct: rule.pct, profitAfter: suggested - invested,
+    loss: suggested < invested, reason: `Listed ${listed} days, so your rule suggests ${rule.pct}% off.` };
+}
+
 const SERIAL = (y, m, d) => Date.UTC(y, m, d) / 86400000 + 25569;
 export function periodRange(kind, todayIso, from, to) {
   const [y, m, d] = todayIso.split("-").map(Number), t = SERIAL(y, m - 1, d);
@@ -365,6 +411,46 @@ export function client(token, fetcher = fetch) {
     return "saved";
   }
 
+  async function setPrice(id, p, now = new Date()) {
+    await assertTest(id);
+    const history = await rows(id, "History");
+    if (history.list.some((h) => h.event_id === p.eventId)) return "already saved";
+    const inventory = await rows(id, "Inventory");
+    const index = inventory.list.findIndex((r) => r.item_id === p.itemId);
+    const item = inventory.list[index];
+    if (item?.status !== "In Stock") throw new Error("Only an item that is in stock can be repriced.");
+    if (Number(item.version || 0) !== p.version) throw new Error("This item changed on another screen. Reload and try again.");
+    if (!(p.cents > 0)) throw new Error("Enter a price above zero.");
+    const changes = { list_price: p.cents / 100, version: p.version + 1 };
+    if (!item.original_list_price) {
+      changes.original_list_price = p.cents / 100;
+      changes.listed_date = Math.floor(now.getTime() / 86400000) + 25569;
+    }
+    const ids = await sheetIds(id);
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests: [...setCells(ids.Inventory, inventory, index, changes),
+      append(ids.History, history.head, { event_id: p.eventId, timestamp: now.toISOString(), item_id: p.itemId, action: "Price updated",
+        before: JSON.stringify({ list_price: item.list_price }), after: JSON.stringify({ list_price: p.cents / 100, reason: p.reason }) })] });
+    if (!(await rows(id, "History")).list.some((h) => h.event_id === p.eventId)) throw new Error("Could not confirm the save. Press Save again.");
+    return "saved";
+  }
+
+  async function saveRules(id, r, now = new Date()) {
+    await assertTest(id);
+    parseRules(r.text);
+    const history = await rows(id, "History");
+    if (history.list.some((h) => h.event_id === r.eventId)) return "already saved";
+    const settings = await rows(id, "Settings");
+    const at = settings.list.findIndex((s) => s.key === "aging_rules");
+    const ids = await sheetIds(id);
+    await call(`${SHEETS}/${id}:batchUpdate`, { requests: [
+      ...(at < 0 ? [append(ids.Settings, settings.head, { key: "aging_rules", value: r.text })] : setCells(ids.Settings, settings, at, { value: r.text })),
+      append(ids.History, history.head, { event_id: r.eventId, timestamp: now.toISOString(), item_id: "", action: "Pricing rules changed",
+        before: at < 0 ? DEFAULT_RULES : settings.list[at].value, after: r.text }),
+    ] });
+    if (!(await rows(id, "History")).list.some((h) => h.event_id === r.eventId)) throw new Error("Could not confirm the save. Press Save again.");
+    return "saved";
+  }
+
   async function setOpening(id, bank, cash, today) {
     await assertTest(id);
     const ledger = await rows(id, "Transactions");
@@ -468,7 +554,7 @@ export function client(token, fetcher = fetch) {
 
   async function load(id) {
     const tables = {};
-    for (const tab of ["Inventory", "Sales", "Transactions", "Lots", "Repairs", "Expenses", "Loans", "Deposits", "Refunds"]) tables[tab] = (await rows(id, tab)).list;
+    for (const tab of ["Inventory", "Sales", "Transactions", "Lots", "Repairs", "Expenses", "Loans", "Deposits", "Refunds", "History", "Settings"]) tables[tab] = (await rows(id, tab)).list;
     const cents = (v) => Math.round(v * 100);
     const items = tables.Inventory.filter((i) => i.status !== "Removed");
     const sales = live(tables.Sales, "sale_id");
@@ -490,7 +576,8 @@ export function client(token, fetcher = fetch) {
     const entries = tables.Transactions.filter((t) => ["transfer", "personal", "loan", "loan_payment"].includes(t.type)
       && !voided.has(t.source_id) && !(t.type === "transfer" && t.signed_amount > 0));
     return {
-      items, sales, costs, lots: tables.Lots, owed, entries, deposits: held, refunds, forfeited,
+      items, sales, costs, lots: tables.Lots, owed, entries, deposits: held, refunds, forfeited, history: tables.History,
+      rulesText: tables.Settings.find((s) => s.key === "aging_rules")?.value ?? DEFAULT_RULES,
       repayments: loans.filter((l) => l.kind === "repay"), transactions: tables.Transactions,
       heldTotal: held.reduce((a, d) => a + cents(d.amount), 0),
       loans: loans.filter((l) => l.kind === "borrow"),
@@ -642,5 +729,5 @@ export function client(token, fetcher = fetch) {
     return post(id, entries, ["Reconciliations", "rec_id", r.id]);
   }
 
-  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, deposit, refund, partOut, install, addItem, sell, setOpening, load };
+  return { transfer, personal, loan, reconcile, itemPage, saveDetails, addPhoto, removePhoto, photoBlob, findOrCreate, upgrade, buyLot, addCost, undo, deposit, refund, partOut, install, setPrice, saveRules, addItem, sell, setOpening, load };
 }

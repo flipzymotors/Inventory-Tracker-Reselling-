@@ -27,7 +27,7 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}.chart{background:var(--car
 <button id="connect">Connect</button>
 <div id="app" hidden>
 <div id="stats"></div>
-<nav><button data-view="dash" aria-pressed="false">Dashboard</button><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button><button data-view="money" aria-pressed="false">Money</button></nav>
+<nav><button data-view="dash" aria-pressed="false">Dashboard</button><button data-view="pricing" aria-pressed="false">Pricing</button><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button><button data-view="money" aria-pressed="false">Money</button></nav>
 <section id="add" hidden>
 <form id="form" hidden>
 <label>Category<select name="category"><option>Laptop</option><option>Car</option><option>Phone</option><option>Part</option><option>Other</option></select></label>
@@ -65,6 +65,13 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}.chart{background:var(--car
 <p><b>Net profit</b>: gross profit minus expenses, plus any kept deposits. Unsold stock is never counted as profit.</p>
 <p><b>Inventory bought</b>: cost of items acquired in the period. Existing stock you entered as already owned and salvaged parts are not counted.</p>
 <p>E-transfer and cash sales count the same toward revenue and profit. Loan principal, transfers and personal money are never revenue or expenses.</p></details>
+</section>
+<section id="pricing" hidden>
+<p>These suggestions come from the age rules below. They are <b>not market values</b>: the app does not know what your items sell for today. Nothing changes until you approve it.</p>
+<ul id="priceList"></ul>
+<form id="rules"><h2>Aging rules</h2>
+<label>One rule per line, in days listed. Use <code>days | none</code>, <code>days | review</code> or <code>days | reduce | percent</code>. Add <code>| flag</code> to mark an item for attention. <code>wait | 7</code> sets days between changes.<textarea name="rules" rows="8"></textarea></label>
+<button>Save rules</button></form>
 </section>
 <section id="costs" hidden>
 <form id="cost">

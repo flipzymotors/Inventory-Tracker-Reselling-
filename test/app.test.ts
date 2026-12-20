@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { client, TABS, periodRange, report } from "../docs/logic.js";
+import { client, TABS, periodRange, report, parseRules, suggest, DEFAULT_RULES } from "../docs/logic.js";
 import { bucketize } from "../docs/charts.js";
 
 // A stand-in for Google that keeps rows in memory.
@@ -233,4 +233,41 @@ test("report totals match the running profit and respect the period", async () =
   assert.equal(report(data, periodRange("today", "2026-12-14")).totals.revenue, 35000);
   assert.equal(periodRange("lastMonth", "2026-01-15")[0], periodRange("custom", "", "2025-12-01")[0]);
   assert.equal(bucketize(report(data, [null, null]).events, [null, null]).labels.join(), "2026-12");
+});
+
+test("rules are checked, and suggestions follow them and warn about losses", () => {
+  assert.throws(() => parseRules("5 | reduce | 5"), /day 0/);
+  assert.throws(() => parseRules("0 | reduce | 120"), /between 0 and 100/);
+  assert.throws(() => parseRules("0 | sometimes"), /Cannot read/);
+  const set = parseRules(DEFAULT_RULES);
+  const item = { acquired_date: 100, listed_date: 100, list_price: 400, original_list_price: 400 };
+  const at = (day: number, extra = {}) => suggest(item, { invested: 30000, today: 100 + day, set, ...extra });
+  assert.equal(at(3).state, "ok");
+  assert.equal(at(10).state, "review");
+  const cut = at(20);
+  assert.deepEqual([cut.state, cut.suggested, cut.drop, cut.profitAfter, cut.loss], ["reduce", 38000, 2000, 8000, false]);
+  assert.equal(at(20, { invested: 39500 }).loss, true);
+  assert.equal(at(20, { lastChange: 117 }).state, "wait");
+  assert.equal(at(70).flag, true);
+  assert.equal(suggest({ ...item, list_price: "" }, { invested: 1, today: 130, set }).state, "unlisted");
+});
+
+test("an approved price change is saved once, remembered, and rules persist", async () => {
+  const { api } = fake();
+  await api.addItem("s", item);
+  const change = (eventId: string, version: number, cents: number) => ({ eventId, itemId: "a1", version, cents, reason: "test" });
+  await api.setPrice("s", change("p1", 0, 40000), new Date("2026-12-14T12:00:00Z"));
+  assert.equal(await api.setPrice("s", change("p1", 0, 40000)), "already saved");
+  await assert.rejects(api.setPrice("s", change("p2", 0, 38000)), /another screen/);
+  await api.setPrice("s", change("p3", 1, 38000), new Date("2026-12-30T12:00:00Z"));
+  let data = await api.load("s");
+  const row = data.items[0]!;
+  assert.deepEqual([row.list_price, row.original_list_price, row.version], [380, 400, 2]);
+  assert.deepEqual(data.history.filter((h: any) => h.action === "Price updated").map((h: any) => JSON.parse(h.before).list_price), ["", 400]);
+  assert.equal(data.rulesText, DEFAULT_RULES);
+  await assert.rejects(api.saveRules("s", { eventId: "r1", text: "nonsense" }), /Cannot read/);
+  await api.saveRules("s", { eventId: "r1", text: "0 | none\n10 | reduce | 8" });
+  await api.saveRules("s", { eventId: "r2", text: "0 | review" });
+  data = await api.load("s");
+  assert.equal(data.rulesText, "0 | review");
 });

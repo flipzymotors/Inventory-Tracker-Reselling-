@@ -1,4 +1,4 @@
-import { client, parseMoney, periodRange, report } from "./logic.js";
+import { client, parseMoney, periodRange, report, parseRules, suggest, DEFAULT_RULES, dateSerial } from "./logic.js";
 import { bars, bucketize } from "./charts.js";
 const $ = (id) => document.getElementById(id);
 const say = (text) => ($("status").textContent = text);
@@ -13,7 +13,7 @@ const el = (tag, ...children) => { const e = document.createElement(tag); e.appe
 const button = (text, onclick) => { const b = el("button", text); b.type = "button"; b.onclick = onclick; return b; };
 
 function show(view) {
-  for (const id of ["dash", "stock", "add", "bulk", "costs", "money", "item"]) $(id).hidden = id !== view;
+  for (const id of ["dash", "pricing", "stock", "add", "bulk", "costs", "money", "item"]) $(id).hidden = id !== view;
   document.querySelectorAll("nav button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === view)));
 }
 document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
@@ -175,6 +175,7 @@ async function refresh() {
   $("opening").hidden = data.hasOpening;
   render();
   renderDash();
+  renderPricing();
 }
 
 async function submit(event, work) {
@@ -305,6 +306,48 @@ function renderDash() {
   ] : [el("p", "No activity in this period.")]));
 }
 $("period").onchange = $("from").onchange = $("to").onchange = () => data && renderDash();
+function renderPricing() {
+  let set;
+  try { set = parseRules(data.rulesText); } catch { set = parseRules(DEFAULT_RULES); }
+  if (document.activeElement !== $("rules").rules) $("rules").rules.value = data.rulesText;
+  const now = dateSerial(today()), c = (v) => Math.round(Number(v || 0) * 100), m = (v) => money(v / 100);
+  const order = { reduce: 0, review: 1, wait: 2, unlisted: 3, ok: 4 };
+  const list = data.items.filter((i) => i.status === "In Stock").map((i) => {
+    const invested = c(i.cost) + data.costs.filter((k) => k.item_id === i.item_id).reduce((a, k) => a + c(k.amount), 0);
+    const changes = data.history.filter((h) => h.item_id === i.item_id && h.action === "Price updated");
+    const previous = changes.map((h) => { try { return JSON.parse(h.before).list_price; } catch { return ""; } }).filter((v) => v !== "" && v != null).map(c);
+    const lastChange = changes.length ? Math.floor(Date.parse(changes.at(-1).timestamp) / 86400000) + 25569 : null;
+    return { i, s: suggest(i, { invested, previous, lastChange, today: now, set }) };
+  }).sort((a, b) => order[a.s.state] - order[b.s.state] || Number(!!b.s.flag) - Number(!!a.s.flag));
+  $("priceList").replaceChildren(...(list.length ? list : [{ none: true }]).map((row) => {
+    if (row.none) return el("li", "No items in stock.");
+    const { i, s } = row, lines = [];
+    lines.push(`Bought ${s.held} days ago${s.listed !== undefined ? `, listed ${s.listed} days ago` : ""}. Invested ${m(s.invested)}.`);
+    if (s.asking !== undefined) {
+      const earlier = s.previous.length ? `, earlier ${s.previous.map(m).join(", ")}` : "";
+      lines.push(`Asking ${m(s.asking)} (first listed at ${m(s.original)}${earlier}). Profit at asking price ${m(s.profitNow)}, before selling fees.`);
+    }
+    lines.push(s.reason + (s.flag ? " Needs your attention." : ""));
+    if (s.state === "reduce") {
+      lines.push(`Suggested ${m(s.suggested)}: ${m(s.drop)} (${s.pct}%) lower. Profit after the reduction ${m(s.profitAfter)}.`);
+      if (s.loss) lines.push(`WARNING: this is below your total cost. You would lose ${m(s.invested - s.suggested)}.`);
+    }
+    const li = el("li", el("div", i.title, ...lines.map((t) => el("small", t))));
+    if (s.state === "reduce") li.append(button(`Approve ${m(s.suggested)}`, async () => {
+      const warning = s.loss ? `\n\nWARNING: this is below your total cost of ${m(s.invested)}. It would be a loss.` : "";
+      if (!confirm(`Change the asking price of ${i.title} from ${m(s.asking)} to ${m(s.suggested)}?${warning}`)) return;
+      try {
+        say("Saving…");
+        await api.setPrice(sheetId, { eventId: crypto.randomUUID(), itemId: i.item_id, version: Number(i.version || 0), cents: s.suggested, reason: "Suggested reduction approved" });
+        say("Price changed.");
+        await refresh();
+      } catch (e) { say(e.message); }
+    }));
+    li.append(button("Open", () => open(i.item_id).catch((e) => say(e.message))));
+    return li;
+  }));
+}
+$("rules").onsubmit = (event) => submit(event, (d) => api.saveRules(sheetId, { eventId: once("rules"), text: d.rules }).then(() => done("rules", event)));
 $("cancel").onclick = () => ($("sell").hidden = true);
 $("sell").onsubmit = (event) => submit(event, async (d) => {
   const tradeIn = d.tradeTitle.trim() ? { title: d.tradeTitle.trim(), category: d.tradeCategory, cents: cents(d.tradeValue) } : null;
