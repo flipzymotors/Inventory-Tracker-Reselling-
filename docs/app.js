@@ -25,26 +25,19 @@ function render() {
   const extras = (i) => data.costs.filter((c) => c.item_id === i.item_id).reduce((a, c) => a + Number(c.amount), 0);
   $("list").replaceChildren(...shown.reverse().map((i) => {
     const sale = i.status === "Sold" ? data.sales.findLast((s) => s.item_id === i.item_id) : undefined;
-    let detail = `Cost ${money(Number(i.cost) + extras(i))}`;
-    if (sale) detail += `. Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit - extras(i))}`;
-    const li = el("li", el("div", i.title, el("small", supplier(i) ? `${detail}. From ${supplier(i)}` : detail)));
-    li.append(button("Open", () => open(i.item_id).catch((e) => say(e.message))));
-    if (sale) li.append(button("Refund", () => openRefund(sale, i)), button("Undo sale", () => undo("sale", sale.sale_id, `Undo the sale of ${i.title}?`)));
-    else {
-      if (["Parted out", "Installed"].includes(i.status)) {
-        const parted = i.status === "Parted out";
-        const key = parted ? data.items.find((c) => c.parent_item_id === i.item_id)?.item_id.replace(/-p\d+$/, "")
-          : data.costs.find((c) => c.kind === "repair" && c.description.endsWith(`[${i.item_id}]`))?.id;
-        if (key) li.append(button("Undo", () => undo(parted ? "salvage" : "install", key, "Undo this?")));
-        return li;
-      }
-      if (i.status === "In Stock" && i.category === "Part") li.append(button("Install", () => openInstall(i)));
-      if (i.status === "In Stock" && i.category !== "Part") li.append(button("Part out", () => openPartOut(i)));
-      const held = data.deposits.find((d) => d.item_id === i.item_id);
-      if (i.status === "In Stock") li.append(button("Deposit", () => openDeposit(i)));
-      if (held) li.append(button("Refund deposit", () => closeDeposit(i, held, "refunded", `Give back the ${money(held.amount)} deposit?`)),
-        button("Keep deposit", () => closeDeposit(i, held, "forfeited", `Keep the ${money(held.amount)} deposit as income?`)));
-      li.append(button("Sell", () => {
+    const held = data.deposits.find((d) => d.item_id === i.item_id);
+    const note = [supplier(i), sale ? `sold ${money(sale.sale_price)}, profit ${money(sale.net_profit - extras(i))}` : ""].filter(Boolean).join(" · ");
+    const chip = el("span", i.status);
+    chip.className = `chip ${i.status.replace(/\s/g, "").toLowerCase()}`;
+    const primary = [button("Open", () => open(i.item_id).catch((e) => say(e.message)))], more = [];
+    if (sale) more.push(button("Refund", () => openRefund(sale, i)), button("Undo sale", () => undo("sale", sale.sale_id, `Undo the sale of ${i.title}?`)));
+    else if (["Parted out", "Installed"].includes(i.status)) {
+      const parted = i.status === "Parted out";
+      const key = parted ? data.items.find((c) => c.parent_item_id === i.item_id)?.item_id.replace(/-p\d+$/, "")
+        : data.costs.find((c) => c.kind === "repair" && c.description.endsWith(`[${i.item_id}]`))?.id;
+      if (key) more.push(button("Undo", () => undo(parted ? "salvage" : "install", key, "Undo this?")));
+    } else {
+      const sell = button("Sell", () => {
         selling = i.item_id;
         $("sell").reset();
         saleId = crypto.randomUUID();
@@ -52,11 +45,25 @@ function render() {
         $("applyDeposit").checked = !!held;
         $("sellTitle").textContent = `Sell ${i.title}`;
         $("sell").hidden = false;
-        $("sell").scrollIntoView();
-      }));
-      if (!i.lot_id && !extras(i)) li.append(button("Remove", () => undo("item", i.item_id, `Remove ${i.title}? Its payment will be reversed.`)));
+      });
+      sell.className = "primary";
+      primary.push(sell);
+      if (i.status === "In Stock" && i.category === "Part") more.push(button("Install", () => openInstall(i)));
+      if (i.status === "In Stock" && i.category !== "Part") more.push(button("Part out", () => openPartOut(i)));
+      if (i.status === "In Stock") more.push(button("Deposit", () => openDeposit(i)));
+      if (held) more.push(button("Refund deposit", () => closeDeposit(i, held, "refunded", `Give back the ${money(held.amount)} deposit?`)),
+        button("Keep deposit", () => closeDeposit(i, held, "forfeited", `Keep the ${money(held.amount)} deposit as income?`)));
+      if (!i.lot_id && !extras(i)) more.push(button("Remove", () => undo("item", i.item_id, `Remove ${i.title}? Its payment will be reversed.`)));
     }
-    return li;
+    const actions = el("div", ...primary);
+    actions.className = "actions";
+    if (more.length) {
+      const menu = el("details", el("summary", "More"), el("div", ...more));
+      menu.className = "more";
+      menu.lastChild.onclick = () => menu.removeAttribute("open");
+      actions.append(menu);
+    }
+    return el("li", el("div", el("b", i.title), el("small", note || i.category)), chip, el("span", money(Number(i.cost) + extras(i))), actions);
   }));
   $("costList").replaceChildren(...[...data.costs].reverse().map((c) => {
     const item = data.items.find((i) => i.item_id === c.item_id);
@@ -98,9 +105,9 @@ async function open(itemId) {
   $("itemSummary").textContent = `${item.status}. Bought ${day(item.acquired_date)} for ${money(item.cost)}, total cost ${money(total)}. Held ${held} days.` +
     (sale ? ` Sold ${money(sale.sale_price)}, profit ${money(sale.net_profit - (total - item.cost))}.`
       : item.list_price !== "" && item.list_price !== undefined ? ` Profit at asking price ${money(item.list_price - total)}.` : "");
-  form.title.value = item.title;
-  form.notes.value = item.notes;
-  form.listPrice.value = item.list_price ?? "";
+  form.elements.title.value = item.title;
+  form.elements.notes.value = item.notes;
+  form.elements.listPrice.value = item.list_price ?? "";
   $("specs").replaceChildren(...fields.map((f) => {
     const input = el("input");
     input.name = f;
@@ -168,10 +175,10 @@ async function refresh() {
     return el("li", el("div", `${t.type.replace("_", " ")} ${money(Math.abs(t.signed_amount))}`, el("small", `${t.account}, ${day(t.date)}`)),
       button("Undo", () => undo(kind, t.source_id, "Undo this entry?")));
   }));
-  $("stats").replaceChildren(...[
-    ["Bank", money(data.bank / 100)], ["Cash", money(data.cash / 100)], ["Net profit", money(data.profit / 100)],
-    ["Stock at cost", money(stockCost)], ["Net worth (with personal money)", money((data.bank + data.cash - data.owedTotal - data.heldTotal) / 100 + stockCost)], ["Owed on loans", money(data.owedTotal / 100)], ["Deposits held", money(data.heldTotal / 100)], ["Last backup", backupText(data.backup)], ["In stock", stock.length], ["Sold", data.sales.length],
-  ].map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
+  const worth = (data.bank + data.cash - data.owedTotal - data.heldTotal) / 100 + stockCost;
+  $("stats").replaceChildren(...[["Bank", money(data.bank / 100)], ["Cash", money(data.cash / 100)], ["Stock at cost", money(stockCost)], ["Net worth (with personal money)", money(worth)]]
+    .map(([label, value]) => { const d = el("div", label, el("b", String(value))); d.className = "stat"; return d; }));
+  $("facts").textContent = `${stock.length} in stock · ${data.sales.length} sold · net profit ${money(data.profit / 100)} · owed ${money(data.owedTotal / 100)} · deposits held ${money(data.heldTotal / 100)} · last backup ${backupText(data.backup)}`;
   $("opening").hidden = data.hasOpening;
   render();
   renderDash();
@@ -300,16 +307,16 @@ function renderDash() {
   const by = (field) => labels.map((l) => events.filter((e) => key(e.date) === l).reduce((a, e) => a + e[field], 0));
   const cats = [...new Set(events.filter((e) => !e.noProfit && e.profit).map((e) => e.category))];
   $("charts").replaceChildren(...(labels.length ? [
-    add("Revenue, expenses and profit", labels, [{ name: "Revenue", color: "#0f7a66", values: by("revenue") }, { name: "Expenses", color: "#c05621", values: by("expense") }, { name: "Net profit", color: "#2b6cb0", values: by("profit") }]),
-    add("Bought versus sold", labels, [{ name: "Inventory bought", color: "#805ad5", values: by("bought") }, { name: "Revenue", color: "#0f7a66", values: by("revenue") }]),
-    add("Profit by category", cats, [{ name: "Net profit", color: "#2b6cb0", values: cats.map((c) => events.filter((e) => e.category === c && !e.noProfit).reduce((a, e) => a + e.profit, 0)) }]),
+    add("Revenue, expenses and profit", labels, [{ name: "Revenue", color: "#2dd4bf", values: by("revenue") }, { name: "Expenses", color: "#f59e0b", values: by("expense") }, { name: "Net profit", color: "#60a5fa", values: by("profit") }]),
+    add("Bought versus sold", labels, [{ name: "Inventory bought", color: "#a78bfa", values: by("bought") }, { name: "Revenue", color: "#2dd4bf", values: by("revenue") }]),
+    add("Profit by category", cats, [{ name: "Net profit", color: "#60a5fa", values: cats.map((c) => events.filter((e) => e.category === c && !e.noProfit).reduce((a, e) => a + e.profit, 0)) }]),
   ] : [el("p", "No activity in this period.")]));
 }
 $("period").onchange = $("from").onchange = $("to").onchange = () => data && renderDash();
 function renderPricing() {
   let set;
   try { set = parseRules(data.rulesText); } catch { set = parseRules(DEFAULT_RULES); }
-  if (document.activeElement !== $("rules").rules) $("rules").rules.value = data.rulesText;
+  if (document.activeElement !== $("rules").elements.rules) $("rules").elements.rules.value = data.rulesText;
   const now = dateSerial(today()), c = (v) => Math.round(Number(v || 0) * 100), m = (v) => money(v / 100);
   const order = { reduce: 0, review: 1, wait: 2, unlisted: 3, ok: 4 };
   const list = data.items.filter((i) => i.status === "In Stock").map((i) => {
@@ -426,3 +433,8 @@ $("form").onsubmit = async (event) => {
     await refresh();
   } catch (e) { say(e.message); } finally { button.disabled = false; }
 };
+
+for (const id of ["sell", "deposit", "refund", "partout", "install"]) $(id).classList.add("sheet");
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") document.querySelectorAll("form.sheet:not([hidden])").forEach((f) => (f.hidden = true));
+});

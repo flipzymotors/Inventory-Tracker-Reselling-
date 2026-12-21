@@ -4,30 +4,75 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob:; script-src 'self' https://accounts.google.com/gsi/client; connect-src https://sheets.googleapis.com https://www.googleapis.com https://accounts.google.com; frame-src https://accounts.google.com; style-src 'unsafe-inline' https://accounts.google.com">
 <title>Inventory (TEST)</title>
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#f3f6f5,#0f1c1a);--card:light-dark(#fff,#182a27);--ink:light-dark(#14302b,#e5f0ed);--line:light-dark(#dbe5e2,#2b433e);--accent:#0f7a66}
+:root{color-scheme:light dark;--bg:light-dark(#eef2f7,#0a101c);--bg2:light-dark(#dfe7f2,#12203a);--card:light-dark(rgba(255,255,255,.78),rgba(255,255,255,.045));
+--line:light-dark(rgba(15,30,60,.13),rgba(255,255,255,.09));--ink:light-dark(#0f1b2d,#e8eef8);--muted:light-dark(#566781,#8fa0b8);
+--field:light-dark(rgba(255,255,255,.95),rgba(255,255,255,.05));--accent:light-dark(#0d9488,#2dd4bf);--on:light-dark(#fff,#04201c);--warn:light-dark(#8a5a00,#f2b441);--pop:light-dark(#fff,#121c30)}
 *{box-sizing:border-box}[hidden]{display:none!important}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
-header{background:#f2c14e;color:#222;padding:6px 16px;font-weight:600;text-align:center}
-main{max-width:720px;margin:auto;padding:16px}h1,h2{margin:8px 0}
-form,li,.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
-form{margin-bottom:16px}label{display:block;margin-bottom:10px}
-input,select,textarea,button{width:100%;min-height:44px;font:inherit;border-radius:8px;border:1px solid var(--line);padding:8px}
-button{background:var(--accent);color:#fff;border:0;margin:4px 0;cursor:pointer}
-nav{display:flex;gap:8px;margin:12px 0}nav button[aria-pressed=false]{background:var(--card);color:var(--ink)}
-#stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px}
-.stat b{display:block;font-size:1.35rem;font-variant-numeric:tabular-nums}
-ul{list-style:none;padding:0}li{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:8px}
-li small{display:block;opacity:.75}li{flex-wrap:wrap}.chart{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;margin-bottom:12px}li button{width:auto;padding:0 18px}#photos{display:flex;flex-wrap:wrap;gap:8px}#photos figure{margin:0;width:140px}#photos img{width:100%;border-radius:8px}
+body{margin:0;min-height:100vh;color:var(--ink);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(1100px 520px at 85% -10%,var(--bg2),transparent),var(--bg)}
+header{background:rgba(242,177,65,.13);color:var(--warn);border-bottom:1px solid rgba(242,177,65,.3);padding:4px 16px;font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;text-align:center}
+main{max-width:1120px;margin:auto;padding:20px 16px 56px}
+h1{margin:0 0 4px;font-size:.8rem;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+h2{margin:22px 0 10px;font-size:.74rem;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);font-weight:600}
+#status{margin:4px 0 16px;min-height:1.3em;color:var(--muted);font-size:.85rem}
+#setup,#connect{max-width:420px}
+form,li,.stat,.chart,section details:not(.more){background:var(--card);border:1px solid var(--line);border-radius:14px;backdrop-filter:blur(14px)}
+form{padding:18px;margin-bottom:16px}form button{width:100%}
+label{display:block;margin:0 0 12px;color:var(--muted);font-size:.8rem}
+input,select,textarea{width:100%;min-height:42px;margin-top:4px;padding:8px 12px;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:10px}
+input[type=checkbox]{width:auto;min-height:0;margin-right:8px}
+input:focus,select:focus,textarea:focus,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button{min-height:40px;margin:4px 0;padding:0 16px;font:inherit;font-weight:600;color:var(--on);background:var(--accent);border:0;border-radius:10px;cursor:pointer}
+button[type=button]{color:var(--ink);background:transparent;border:1px solid var(--line)}
+button.primary{color:var(--on);background:var(--accent);border:0}
+#app{display:grid;grid-template-columns:176px minmax(0,1fr);grid-template-areas:"nav top" "nav content";gap:0 28px}
+#top{grid-area:top}nav{grid-area:nav}#content{grid-area:content}
+nav{position:sticky;top:12px;align-self:start;display:flex;flex-direction:column;gap:2px}
+nav button{margin:0;min-height:38px;padding:0 14px;text-align:left;font-weight:500;color:var(--muted);background:transparent;border:0;border-left:2px solid transparent;border-radius:0 10px 10px 0}
+nav button[aria-pressed=true]{color:var(--ink);background:var(--card);border-left-color:var(--accent)}
+#stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.stat{padding:14px 16px;font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.stat b{display:block;margin-top:4px;font-size:1.45rem;font-weight:600;letter-spacing:0;text-transform:none;color:var(--ink);font-variant-numeric:tabular-nums}
+#facts{margin:10px 2px 18px;color:var(--muted);font-size:.82rem}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 14px;padding:12px 14px}
+li>div{min-width:0;flex:1 1 240px}li small{display:block;color:var(--muted);font-size:.8rem}
+li button{min-height:34px;margin:0;padding:0 12px;font-size:.85rem}
+.toolbar{display:grid;grid-template-columns:1fr 150px;gap:10px;margin-bottom:12px}.toolbar label,.toolbar input{margin:0}
+.thead,#list li{display:grid;grid-template-columns:minmax(0,1fr) 92px 100px 200px;gap:12px;align-items:center}
+.thead{padding:0 14px 6px;color:var(--muted);font-size:.68rem;letter-spacing:.12em;text-transform:uppercase}
+#list li>div{flex:none}#list li>span:nth-of-type(2){font-variant-numeric:tabular-nums}
+.actions{display:flex;gap:6px;justify-content:flex-end;align-items:center}
+.chip{justify-self:start;padding:2px 10px;font-size:.72rem;font-weight:600;color:var(--muted);border:1px solid var(--line);border-radius:999px}
+.chip.instock{color:light-dark(#047857,#34d399);border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.08)}
+.chip.reserved{color:var(--warn);border-color:rgba(242,177,65,.45);background:rgba(242,177,65,.08)}
+.more{position:relative}.more summary{display:inline-flex;align-items:center;min-height:34px;padding:0 12px;font-size:.85rem;font-weight:600;cursor:pointer;list-style:none;border:1px solid var(--line);border-radius:10px}
+.more summary::-webkit-details-marker{display:none}
+.more>div{position:absolute;right:0;top:40px;z-index:10;display:grid;gap:4px;min-width:160px;padding:6px;background:var(--pop);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 36px rgba(0,0,0,.4)}
+.more>div button{width:100%;text-align:left;border:0}
+form.sheet:not([hidden]){position:fixed;z-index:30;left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,calc(100vw - 24px));max-height:calc(100vh - 32px);overflow:auto;background:var(--pop);box-shadow:0 24px 80px rgba(0,0,0,.55)}
+body:has(form.sheet:not([hidden]))::after{content:"";position:fixed;inset:0;z-index:20;background:rgba(3,8,16,.6);backdrop-filter:blur(3px)}
+.chart{margin:0 0 12px;padding:8px}.chart figcaption{padding:6px 8px;font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+section details:not(.more){padding:10px 14px;margin-top:14px}summary{cursor:pointer;color:var(--muted)}
+#itemName{font-size:1.3rem;letter-spacing:0;text-transform:none;color:var(--ink)}
+#photos{display:flex;flex-wrap:wrap;gap:8px}#photos figure{margin:0;width:140px}#photos img{width:100%;border-radius:10px}
+#script{font:12px ui-monospace,monospace}code{color:var(--accent)}p{margin:0 0 12px}
+@media(max-width:820px){
+#app{grid-template-columns:minmax(0,1fr);grid-template-areas:"nav" "top" "content"}
+nav{position:sticky;top:0;z-index:5;flex-direction:row;gap:6px;padding:8px 0;overflow-x:auto;background:var(--bg)}
+nav button{white-space:nowrap;border:1px solid var(--line);border-radius:999px}nav button[aria-pressed=true]{border-color:var(--accent)}
+.thead{display:none}#list li{grid-template-columns:minmax(0,1fr) auto}#list li>div{grid-column:1/-1}.actions{grid-column:1/-1;justify-content:flex-start}
+.toolbar{grid-template-columns:1fr}}
 </style></head><body>
-<header>TEST mode. Use made-up items only.</header>
+<header>Test mode · made-up items only</header>
 <main>
 <h1>Reselling</h1>
 <p id="status" role="status">Connect your Google account to start.</p>
 <label id="setup">Google client ID (asked once per device)<input id="clientId" autocomplete="off"></label>
 <button id="connect">Connect</button>
 <div id="app" hidden>
-<div id="stats"></div>
+<div id="top"><div id="stats"></div><p id="facts"></p></div>
 <nav><button data-view="dash" aria-pressed="false">Dashboard</button><button data-view="pricing" aria-pressed="false">Pricing</button><button data-view="stock" aria-pressed="true">Inventory</button><button data-view="add" aria-pressed="false">Add item</button><button data-view="bulk" aria-pressed="false">Bulk buy</button><button data-view="costs" aria-pressed="false">Costs</button><button data-view="backups" aria-pressed="false">Backups</button><button data-view="money" aria-pressed="false">Money</button></nav>
+<div id="content">
 <section id="add" hidden>
 <form id="form" hidden>
 <label>Category<select name="category"><option>Laptop</option><option>Car</option><option>Phone</option><option>Part</option><option>Other</option></select></label>
@@ -177,11 +222,13 @@ li small{display:block;opacity:.75}li{flex-wrap:wrap}.chart{background:var(--car
 <button>Save balances</button>
 </form>
 
-<input id="search" type="search" placeholder="Search items or supplier" aria-label="Search">
-<label>Show<select id="filter"><option value="">Everything</option><option>In Stock</option><option>Reserved</option><option>Sold</option></select></label>
+<div class="toolbar"><input id="search" type="search" placeholder="Search items or supplier" aria-label="Search">
+<label><select id="filter" aria-label="Show"><option value="">All items</option><option>In Stock</option><option>Reserved</option><option>Sold</option></select></label></div>
+<div class="thead"><span>Item</span><span>Status</span><span>Total cost</span><span></span></div>
 <ul id="list"></ul>
-<h2>Bulk purchases</h2><ul id="lots"></ul>
+<details><summary>Bulk purchases</summary><ul id="lots"></ul></details>
 </section>
+</div>
 </div>
 </main>
 <script src="https://accounts.google.com/gsi/client" async></script>
